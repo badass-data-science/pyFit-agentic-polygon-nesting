@@ -80,6 +80,11 @@ CI is split across four GitHub Actions workflows, one per README badge:
 the `lint` optional-dependency group), and `codeql.yml` (GitHub CodeQL
 `security-and-quality` analysis of the Python code, also on a weekly
 schedule). Tool config lives in `pyproject.toml`'s `[tool.ruff]`/`[tool.mypy]`.
+`ci.yml` and `mypy.yml` are pinned to `runs-on: ubuntu-24.04`, not
+`ubuntu-latest`: Ubuntu 26.04 (what `ubuntu-latest` now resolves to) has
+no Python 3.9 build for `actions/setup-python`. When GitHub retires 24.04,
+the fix is dropping 3.9 support (`requires-python`, matrix, README badge),
+not hunting for another image.
 `mypy`'s `disallow_untyped_defs` is on — every function, including private
 `_helpers`, needs a full signature (all parameters plus the return type), not
 just the public API.

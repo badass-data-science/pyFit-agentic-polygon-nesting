@@ -18,6 +18,9 @@ by date instead.
 
 - Development status lowered from Beta to Alpha (`pyproject.toml`
   classifier and README badge).
+- `ci.yml` and `mypy.yml` pinned to `ubuntu-24.04` instead of
+  `ubuntu-latest`: the latter now resolves to Ubuntu 26.04, for which
+  `actions/setup-python` has no Python 3.9 build.
 
 ## 2026-07-29
 
