@@ -19,8 +19,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install package with test/lint extras
-        run: pip install -e ".[test,lint]"
+      # Ruff, mypy, and CodeQL run as their own workflows (ruff.yml,
+      # mypy.yml, codeql.yml) so each gets its own README badge.
+      - name: Install package with test extras
+        run: pip install -e ".[test]"
 
       # mcp<2.0 (this project's pin) only publishes versions requiring
       # Python >=3.10; on the 3.9 floor, test_mcp_server.py auto-skips via
@@ -28,15 +30,6 @@ jobs:
       - name: Install mcp extra (Python >=3.10 only)
         if: ${{ matrix.python-version != '3.9' }}
         run: pip install -e ".[mcp]"
-
-      - name: Lint (ruff)
-        run: ruff check pyfit tests
-
-      - name: Format check (ruff format)
-        run: ruff format --check pyfit tests
-
-      - name: Type check (mypy)
-        run: mypy
 
       - name: Test (pytest, with coverage)
         run: pytest --cov=pyfit --cov-report=term-missing

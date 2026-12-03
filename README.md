@@ -3,7 +3,10 @@
 [![CI](https://github.com/badass-data-science/pyFit-agentic-polygon-nesting/actions/workflows/ci.yml/badge.svg)](https://github.com/badass-data-science/pyFit-agentic-polygon-nesting/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%20%7C%203.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Development Status: Beta](https://img.shields.io/badge/status-beta-orange.svg)](CHANGELOG.md)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/badass-data-science/pyFit-agentic-polygon-nesting/actions/workflows/ruff.yml)
+[![Mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://github.com/badass-data-science/pyFit-agentic-polygon-nesting/actions/workflows/mypy.yml)
+[![CodeQL](https://github.com/badass-data-science/pyFit-agentic-polygon-nesting/actions/workflows/codeql.yml/badge.svg)](https://github.com/badass-data-science/pyFit-agentic-polygon-nesting/actions/workflows/codeql.yml)
+[![Development Status: Alpha](https://img.shields.io/badge/status-alpha-red.svg)](CHANGELOG.md)
 
 <img src="blog-posts/images/nest_sheet1_pylair_triangles.png" alt="nesting-example" width="416" height="312">
 

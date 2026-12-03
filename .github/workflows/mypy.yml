@@ -1,0 +1,32 @@
+name: Mypy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  mypy:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package with lint extras
+        run: pip install -e ".[lint]"
+
+      # mcp<2.0 only publishes versions requiring Python >=3.10; on 3.9,
+      # mypy falls back to the ignore_missing_imports override for mcp.*.
+      - name: Install mcp extra (Python >=3.10 only)
+        if: ${{ matrix.python-version != '3.9' }}
+        run: pip install -e ".[mcp]"
+
+      - name: Type check (mypy)
+        run: mypy

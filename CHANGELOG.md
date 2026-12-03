@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project has not yet adopted semantic version releases; entries are grouped
 by date instead.
 
+## 2026-12-03
+
+### Added
+
+- Dedicated `ruff.yml`, `mypy.yml`, and `codeql.yml` GitHub Actions
+  workflows (ruff/mypy moved out of `ci.yml`, which now runs only the
+  test suite; CodeQL is new), each with its own README badge.
+
+### Changed
+
+- Development status lowered from Beta to Alpha (`pyproject.toml`
+  classifier and README badge).
+
 ## 2026-07-29
 
 ### Added
