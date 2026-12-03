@@ -14,7 +14,7 @@ authors = [
 requires-python = ">=3.9"
 keywords = ["nesting", "bin-packing", "no-fit-polygon", "dxf", "cnc", "laser-cutting", "cutting-optimization"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 3 - Alpha",
   "Intended Audience :: Manufacturing",
   "Intended Audience :: Science/Research",
   "License :: OSI Approved :: MIT License",

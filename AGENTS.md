@@ -74,9 +74,17 @@ comments aren't. Private `_helpers` should have one too where the "why", not
 just the "what", isn't obvious from the name and signature alone. Keep new
 code consistent with this rather than reverting to comments.
 
-CI (`.github/workflows/ci.yml`) runs `ruff check` and `mypy` (config in
-`pyproject.toml`'s `[tool.ruff]`/`[tool.mypy]`, extras installed via the `lint`
-optional-dependency group) plus `pytest --cov`, on Python 3.9 and 3.12.
+CI is split across four GitHub Actions workflows, one per README badge:
+`ci.yml` (`pytest --cov`, Python 3.9 and 3.12), `ruff.yml` (`ruff check` +
+`ruff format --check`), `mypy.yml` (`mypy`, Python 3.9 and 3.12, extras via
+the `lint` optional-dependency group), and `codeql.yml` (GitHub CodeQL
+`security-and-quality` analysis of the Python code, also on a weekly
+schedule). Tool config lives in `pyproject.toml`'s `[tool.ruff]`/`[tool.mypy]`.
+`ci.yml` and `mypy.yml` are pinned to `runs-on: ubuntu-24.04`, not
+`ubuntu-latest`: Ubuntu 26.04 (what `ubuntu-latest` now resolves to) has
+no Python 3.9 build for `actions/setup-python`. When GitHub retires 24.04,
+the fix is dropping 3.9 support (`requires-python`, matrix, README badge),
+not hunting for another image.
 `mypy`'s `disallow_untyped_defs` is on — every function, including private
 `_helpers`, needs a full signature (all parameters plus the return type), not
 just the public API.
