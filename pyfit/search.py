@@ -293,10 +293,10 @@ def strategies(
     parts: list[Part], sheet: Sheet, rotation_step: float, pair: bool, seed: int
 ) -> list[Strategy]:
     """The deterministic list of strategies the multi-start draws from, in
-    the order it tries them: `BASELINE` first; then every strip rule and
-    pairing rule (if `pair`) with the "area" and "mixed" part orders and
-    every placement priority; then the other part orders; then forced
-    starting orientations. Strategies that would
+    the order it tries them: `BASELINE` first; then, if `pair`, the
+    `DEFAULT_PAIRED` runs, followed by every strip rule and pairing rule
+    with the "area" and "mixed" part orders and every placement priority;
+    then the other part orders; then forced starting orientations. Strategies that would
     pack exactly the same way as an earlier one are dropped. The
     multi-start takes as many as it's asked for from the front of this
     list, then continues with seeded shuffles (see `_shuffle_strategy`)."""
@@ -311,6 +311,10 @@ def strategies(
         combos = [(None, None)]
     priorities = ["envelope", "left", "bottom", "origin"]
     result = [BASELINE]
+    if pair:
+        # the quick paired search's runs come next, so a multi-start with
+        # enough restarts covers everything the quick search would try
+        result.extend(DEFAULT_PAIRED)
     for rule, strip in combos:
         for order in ORDERS[:2]:
             for priority in priorities:

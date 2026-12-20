@@ -150,6 +150,23 @@ def test_annealing_starts_from_the_best_multi_start_layout_and_only_keeps_improv
     _assert_valid(result, sheet, 18)
 
 
+def test_enough_restarts_are_never_worse_than_the_quick_paired_search():
+    # the quick paired runs come straight after the plain run in a
+    # multi-start, so six restarts cover all of them (here the quick
+    # search beats plain pyFit, so the multi-start must find that too)
+    sheet = Sheet(4.0, 3.0)
+    parts = [
+        Part("sq", SQUARE, 5),
+        Part("tri", [(0, 0), (1.3, 0), (0, 0.9)], 9, allow_mirror=False),
+    ]
+
+    quick = search(parts, sheet, rotation_step_degrees=30, pair=True)
+    multi = search(parts, sheet, rotation_step_degrees=30, pair=True, restarts=6)
+
+    assert quick.search["score"] < multi.search["first_run_score"]
+    assert multi.search["score"] <= quick.search["score"]
+
+
 def test_the_same_seed_gives_the_same_layout():
     sheet = Sheet(3.0, 3.0)
     parts = [Part("tri", [(0, 0), (1.3, 0), (0, 0.9)], 6), Part("sq", SQUARE, 2)]
