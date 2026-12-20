@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Callable, cast
 
@@ -34,6 +35,7 @@ from .geometry import (
     Part,
     Placement,
     Sheet,
+    bounding_box,
     polygon_area,
     transform_polygon,
 )
@@ -77,24 +79,81 @@ def _candidate_orientations(
         angle += rotation_step_degrees
 
 
-def _overlaps_any(polygon: list, placed_polygons: list[list]) -> bool:
-    """Whether `polygon` overlaps (by more than `OVERLAP_AREA_TOLERANCE` of
-    area) any polygon already in `placed_polygons`."""
-    shp = ShapelyPolygon(polygon)
-    for placed in placed_polygons:
-        if shp.intersection(ShapelyPolygon(placed)).area > OVERLAP_AREA_TOLERANCE:
+# Placement priorities the bottom-left-fill core understands: which way a
+# part "falls" when choosing among its valid candidate positions. "left"
+# (pyFit's default, and the only one `pack` uses) takes the smallest x
+# first, breaking ties by the smallest y; "bottom" takes the smallest y
+# first, breaking ties by the smallest x. They produce noticeably different
+# layouts on the same input, which is why `search.py` tries both.
+PRIORITIES = ("left", "bottom")
+
+Orientation = tuple[float, bool]  # (rotation_degrees, mirrored)
+
+
+def _priority_key(priority: str) -> Callable[[tuple[float, float]], tuple[float, float]]:
+    """The sort key that ranks candidate positions (dx, dy) for `priority`
+    (see `PRIORITIES`): smaller keys are better."""
+    if priority == "left":
+        return lambda c: (c[0], c[1])
+    if priority == "bottom":
+        return lambda c: (c[1], c[0])
+    raise ValueError(f"Unknown placement priority {priority!r}; expected one of {PRIORITIES}.")
+
+
+@dataclass
+class _SheetState:
+    """Everything the packer keeps per opened sheet: each placed part's
+    final polygon, its shapely polygon and bounding box (built once at
+    placement time, not rebuilt for every overlap check), and the running
+    placed area for the cheap "can't possibly fit" filter in
+    `_pack_sequence`."""
+
+    polygons: list[list] = field(default_factory=list)
+    shapes: list[ShapelyPolygon] = field(default_factory=list)
+    bboxes: list[tuple[float, float, float, float]] = field(default_factory=list)
+    placed_area: float = 0.0
+
+    def add(self, polygon: list, area: float) -> None:
+        """Record a newly placed part's final polygon."""
+        self.polygons.append(polygon)
+        self.shapes.append(ShapelyPolygon(polygon))
+        self.bboxes.append(bounding_box(polygon))
+        self.placed_area += area
+
+
+def _overlaps_any(
+    polygon: list, bbox: tuple[float, float, float, float], state: _SheetState
+) -> bool:
+    """Whether `polygon` (with bounding box `bbox`) overlaps, by more than
+    `OVERLAP_AREA_TOLERANCE` of area, any part already placed on the sheet
+    `state` describes.
+
+    A placed part whose bounding box doesn't overlap `bbox` can't overlap
+    `polygon` by any area at all, so it's skipped without building or
+    intersecting any shapely geometry -- this check runs for nearly every
+    candidate position, and was most of pyFit's run time before this
+    prefilter."""
+    minx, miny, maxx, maxy = bbox
+    shp = None
+    for placed_shape, (pminx, pminy, pmaxx, pmaxy) in zip(state.shapes, state.bboxes):
+        if maxx <= pminx or pmaxx <= minx or maxy <= pminy or pmaxy <= miny:
+            continue
+        if shp is None:
+            shp = ShapelyPolygon(polygon)
+        if shp.intersection(placed_shape).area > OVERLAP_AREA_TOLERANCE:
             return True
     return False
 
 
-def _valid_candidate_points(
+def _candidate_points(
     bounds: tuple[float, float, float, float], oriented_polygon: list, placed_polygons: list[list]
 ) -> list[tuple[float, float]]:
-    """Bottom-left-fill candidate positions for `oriented_polygon`: the
-    sheet's own 4 corners, every vertex of the NFP of `oriented_polygon`
-    against each already-placed part, every point where an NFP boundary
-    crosses the sheet's own boundary, and every point where two different
-    placed parts' NFP boundaries cross each other.
+    """Bottom-left-fill candidate positions for `oriented_polygon`, not yet
+    checked for overlap or sheet containment: the sheet's own 4 corners,
+    every vertex of the NFP of `oriented_polygon` against each
+    already-placed part, every point where an NFP boundary crosses the
+    sheet's own boundary, and every point where two different placed
+    parts' NFP boundaries cross each other.
 
     The last of these matters more than it might look: e.g. packing plain
     unit squares in a grid, the position that lets a 3rd square slot in
@@ -106,8 +165,8 @@ def _valid_candidate_points(
 
     This still isn't full NFP-boundary tracing (the true valid region's
     boundary can in principle need higher-order crossing points too), but
-    every candidate here is explicitly re-validated below, so it can only
-    produce a non-optimal placement, never an invalid one.
+    every candidate is explicitly re-validated in `_best_position`, so it
+    can only produce a non-optimal placement, never an invalid one.
 
     Costs O(P) no-fit-polygon computations plus O(P^2) pairwise NFP-ring
     intersection checks, where P is the number of parts already placed on
@@ -128,19 +187,143 @@ def _valid_candidate_points(
 
     for ring_a, ring_b in combinations(nfp_rings, 2):
         candidates.extend(_extract_points(ring_a.intersection(ring_b)))
+    return candidates
 
-    valid = []
-    for dx, dy in candidates:
-        if not (
-            dx_lo - BOUNDS_TOLERANCE <= dx <= dx_hi + BOUNDS_TOLERANCE
-            and dy_lo - BOUNDS_TOLERANCE <= dy <= dy_hi + BOUNDS_TOLERANCE
-        ):
-            continue
+
+def _best_position(
+    bounds: tuple[float, float, float, float],
+    oriented_polygon: list,
+    state: _SheetState,
+    key: Callable[[tuple[float, float]], tuple[float, float]],
+    to_beat: tuple[float, float] | None,
+) -> tuple[float, float] | None:
+    """The best valid position (dx, dy) for `oriented_polygon` on the sheet
+    `state` describes -- inside the sheet, overlapping nothing already
+    placed -- ranked by `key` (see `_priority_key`), or None if there is
+    none, or none whose key is strictly smaller than `to_beat`.
+
+    Candidates are checked for overlap in rank order and the search stops
+    at the first valid one, instead of validating every candidate and then
+    taking the minimum: the answer is the same (the minimum valid
+    candidate), but most candidates never need the expensive overlap check.
+    `to_beat` (the best key found so far in other orientations) stops the
+    search early too, since a candidate that can't beat it is no use even
+    if valid."""
+    dx_lo, dy_lo, dx_hi, dy_hi = bounds
+    in_bounds = [
+        (dx, dy)
+        for dx, dy in _candidate_points(bounds, oriented_polygon, state.polygons)
+        if dx_lo - BOUNDS_TOLERANCE <= dx <= dx_hi + BOUNDS_TOLERANCE
+        and dy_lo - BOUNDS_TOLERANCE <= dy <= dy_hi + BOUNDS_TOLERANCE
+    ]
+    in_bounds.sort(key=key)
+    ominx, ominy, omaxx, omaxy = bounding_box(oriented_polygon)
+    for dx, dy in in_bounds:
+        if to_beat is not None and not key((dx, dy)) < to_beat:
+            return None
         translated = [(x + dx, y + dy) for x, y in oriented_polygon]
-        if _overlaps_any(translated, placed_polygons):
-            continue
-        valid.append((dx, dy))
-    return valid
+        if not _overlaps_any(translated, (ominx + dx, ominy + dy, omaxx + dx, omaxy + dy), state):
+            return (dx, dy)
+    return None
+
+
+def _pack_sequence(
+    instances: list[Part],
+    orientations: list[list[Orientation]],
+    sheet: Sheet,
+    priority: str = "left",
+    on_progress: Callable[[int, int, int], None] | None = None,
+) -> NestResult:
+    """Bottom-left-fill placement of `instances` in exactly the order given,
+    each trying only its own list of `orientations` (parallel to
+    `instances`), ranked by `priority` (see `PRIORITIES`). The shared core
+    behind `pack` (largest first, every orientation, "left") and
+    `search.py`'s multi-start and annealing searches (other orders, fixed
+    orientations, either priority).
+
+    Every part instance tries each already-opened sheet in order, earliest
+    first, before a new one is opened, so leftover space on an earlier
+    sheet gets a chance to be filled by a later, smaller part. Raises
+    ValueError if a part fits on an empty sheet in none of its
+    orientations. See `pack` for complexity and `on_progress`."""
+    key = _priority_key(priority)
+    total_instances = len(instances)
+    placements: list[Placement] = []
+    sheets: list[_SheetState] = [_SheetState()]
+    sheet_area = sheet.width * sheet.height
+
+    for part, part_orientations in zip(instances, orientations):
+        placed_this_part = False
+        sheet_index = 0
+        part_area = polygon_area(part.polygon)
+
+        while not placed_this_part:
+            if on_progress is not None:
+                on_progress(len(placements), total_instances, sheet_index)
+
+            if sheet_index >= len(sheets):
+                sheets.append(_SheetState())
+            state = sheets[sheet_index]
+
+            best = None  # (dx, dy, rotation, mirrored, oriented_polygon)
+
+            # running (area already placed) per sheet, checked before doing
+            # any NFP work -- reusing scrap means every part instance can
+            # end up trying many already-full sheets before reaching one
+            # with room, and the full candidate-point search (NFP against
+            # every placed part) is the expensive part of this algorithm. A
+            # part can never fit where its own area doesn't, so this is a
+            # cheap, exact (never wrongly skips a sheet that could actually
+            # fit) filter that turns an already-full sheet into an O(1)
+            # skip instead of a full NFP sweep.
+            if part_area <= sheet_area - state.placed_area + OVERLAP_AREA_TOLERANCE:
+                for rotation, mirrored in part_orientations:
+                    oriented = transform_polygon(part.polygon, rotation, mirrored, 0.0, 0.0)
+                    bounds = inner_fit_bounds(sheet, oriented)
+                    if bounds is None:
+                        continue
+                    to_beat: tuple[float, float] | None = (
+                        None if best is None else key((best[0], best[1]))
+                    )
+                    position = _best_position(bounds, oriented, state, key, to_beat)
+                    if position is not None:
+                        best = (position[0], position[1], rotation, mirrored, oriented)
+
+            if best is not None:
+                dx, dy, rotation, mirrored, oriented = best
+                final_polygon = [(x + dx, y + dy) for x, y in oriented]
+                placements.append(
+                    Placement(
+                        part_name=part.name,
+                        sheet_index=sheet_index,
+                        position=(dx, dy),
+                        rotation_degrees=rotation,
+                        mirrored=mirrored,
+                        polygon=final_polygon,
+                    )
+                )
+                state.add(final_polygon, part_area)
+                placed_this_part = True
+            elif len(state.polygons) == 0:
+                raise ValueError(
+                    f"Part {part.name!r} does not fit on an empty {sheet.width}x{sheet.height} sheet in any orientation."
+                )
+            else:
+                # this sheet is full for this part, but earlier/later sheets may
+                # still have room -- try the next one (opened fresh above if it
+                # doesn't exist yet) before giving up, so leftover scrap on an
+                # earlier sheet gets reused instead of every miss opening a new
+                # sheet
+                sheet_index += 1
+
+    utilization = [
+        sheet_utilization(sheet, [p for p in placements if p.sheet_index == i])
+        for i in range(len(sheets))
+    ]
+
+    return NestResult(
+        sheets_used=len(sheets), placements=placements, utilization_by_sheet=utilization
+    )
 
 
 def pack(
@@ -150,16 +333,20 @@ def pack(
     on_progress: Callable[[int, int, int], None] | None = None,
 ) -> NestResult:
     """Bottom-left-fill packing of `parts` onto (possibly several) `sheet`-sized
-    sheets, with NFP-based collision avoidance.
+    sheets, with NFP-based collision avoidance: largest part first, each
+    trying every rotation step (and its mirror image, where allowed) and
+    taking the valid position furthest left, then furthest down.
 
     A heuristic, not a globally optimal solver (irregular 2D bin-packing is
-    NP-hard) -- see `nfp.py` and this package's README for the algorithm and
-    its known limitations.
+    NP-hard): one deterministic, greedy pass with no lookahead. See
+    `search.py` for the optional multi-start, triangle-pairing, and
+    annealing search built on top of it, and this package's README for the
+    algorithm and its known limitations.
 
     Complexity: for one part instance trying one sheet, the candidate-point
-    search (`_valid_candidate_points`) costs O(P) NFP computations plus
-    O(P^2) pairwise NFP-ring intersection checks, where P is the number of
-    parts already placed on that sheet. That's repeated once per candidate
+    search (`_candidate_points`) costs O(P) NFP computations plus O(P^2)
+    pairwise NFP-ring intersection checks, where P is the number of parts
+    already placed on that sheet. That's repeated once per candidate
     orientation (O(360 / rotation_step_degrees) of them, doubled if
     mirroring is allowed), and, when scrap reuse forces trying more than one
     already-opened sheet before finding room, once per sheet tried. So a
@@ -167,7 +354,10 @@ def pack(
     P^2 geometry operations in the worst case -- which is why a finer
     `rotation_step_degrees` and heavier scrap reuse (more, fuller sheets to
     search) directly trade off against wall-clock time on a large job, as
-    measured in the README's "Known limitations" section.
+    measured in the README's "Known limitations" section. Overlap checks
+    run in rank order and stop at the first valid candidate (see
+    `_best_position`), so in practice only a few candidates per
+    orientation pay for one.
 
     `on_progress`, if given, is called as `on_progress(placed_so_far,
     total_instances, sheet_index)` once per sheet tried for the current part
@@ -183,81 +373,5 @@ def pack(
     for part in parts:
         instances.extend([part] * part.quantity)
     instances.sort(key=lambda p: polygon_area(p.polygon), reverse=True)
-    total_instances = len(instances)
-
-    placements: list[Placement] = []
-    sheets_polygons: list[list[list]] = [[]]
-    sheet_area = sheet.width * sheet.height
-    # running (area already placed) per sheet, checked before doing any
-    # NFP work -- reusing scrap means every part instance can end up
-    # trying many already-full sheets before reaching one with room, and
-    # the full candidate-point search (NFP against every placed part) is
-    # the expensive part of this algorithm. A part can never fit where
-    # its own area doesn't, so this is a cheap, exact (never wrongly
-    # skips a sheet that could actually fit) filter that turns an
-    # already-full sheet into an O(1) skip instead of a full NFP sweep.
-    sheets_placed_area: list[float] = [0.0]
-
-    for part in instances:
-        placed_this_part = False
-        sheet_index = 0
-        part_area = polygon_area(part.polygon)
-
-        while not placed_this_part:
-            if on_progress is not None:
-                on_progress(len(placements), total_instances, sheet_index)
-
-            if sheet_index >= len(sheets_polygons):
-                sheets_polygons.append([])
-                sheets_placed_area.append(0.0)
-
-            best = None  # (dx, dy, rotation, mirrored, oriented_polygon)
-
-            if part_area <= sheet_area - sheets_placed_area[sheet_index] + OVERLAP_AREA_TOLERANCE:
-                for rotation, mirrored in _candidate_orientations(part, rotation_step_degrees):
-                    oriented = transform_polygon(part.polygon, rotation, mirrored, 0.0, 0.0)
-                    bounds = inner_fit_bounds(sheet, oriented)
-                    if bounds is None:
-                        continue
-                    for dx, dy in _valid_candidate_points(
-                        bounds, oriented, sheets_polygons[sheet_index]
-                    ):
-                        if best is None or (dx, dy) < (best[0], best[1]):
-                            best = (dx, dy, rotation, mirrored, oriented)
-
-            if best is not None:
-                dx, dy, rotation, mirrored, oriented = best
-                final_polygon = [(x + dx, y + dy) for x, y in oriented]
-                placements.append(
-                    Placement(
-                        part_name=part.name,
-                        sheet_index=sheet_index,
-                        position=(dx, dy),
-                        rotation_degrees=rotation,
-                        mirrored=mirrored,
-                        polygon=final_polygon,
-                    )
-                )
-                sheets_polygons[sheet_index].append(final_polygon)
-                sheets_placed_area[sheet_index] += part_area
-                placed_this_part = True
-            elif len(sheets_polygons[sheet_index]) == 0:
-                raise ValueError(
-                    f"Part {part.name!r} does not fit on an empty {sheet.width}x{sheet.height} sheet in any orientation."
-                )
-            else:
-                # this sheet is full for this part, but earlier/later sheets may
-                # still have room -- try the next one (opened fresh above if it
-                # doesn't exist yet) before giving up, so leftover scrap on an
-                # earlier sheet gets reused instead of every miss opening a new
-                # sheet
-                sheet_index += 1
-
-    utilization = [
-        sheet_utilization(sheet, [p for p in placements if p.sheet_index == i])
-        for i in range(len(sheets_polygons))
-    ]
-
-    return NestResult(
-        sheets_used=len(sheets_polygons), placements=placements, utilization_by_sheet=utilization
-    )
+    orientations = [list(_candidate_orientations(p, rotation_step_degrees)) for p in instances]
+    return _pack_sequence(instances, orientations, sheet, "left", on_progress)
