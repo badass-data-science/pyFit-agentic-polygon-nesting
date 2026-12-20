@@ -82,6 +82,29 @@ Each part gives its outline either as `"dxf"` (a path to a DXF file containing e
 
 pyLair's `-T/--face-templates` flag writes one DXF cutting template per unique panel shape (`<output>_facetype1.dxf`, ...) and reports a `panel_count` for each in its Bill of Materials. Point a `pyfit` job spec's `"dxf"` fields at those files and their `"quantity"` at the reported counts, and `pyfit` will figure out how to arrange them on your actual stock. There's no code coupling between the two projects — pyLair writes plain DXF files, and `pyfit`'s DXF importer doesn't know or care where a shape came from, the same way any CAD tool could read pyLair's output.
 
+### Searching for a tighter layout
+
+By default `pyfit` makes one greedy pass: each part takes the best position for itself alone and never revisits it. That's fast and predictable, but it can leave a lot on the table. Triangles suffer most: a person laying pyLair's frequency-2 dome panels out by hand puts them in strips of alternating up- and down-pointing triangles, which a part-by-part greedy pass almost never finds. Five options search for a better layout instead:
+
+| Option | What it does | Cost |
+|---|---|---|
+| `--pair-triangles` | Nests triangle parts two at a time, as a parallelogram (the second copy turned 180° about a shared edge), or as a strip of several such pairs side by side, then splits each back into its triangles in the output. Tries each choice of shared edge and part order and keeps the best (up to six quick runs). Never mirrors a part, so it's safe with `allow_mirror: false`. | Quick: a strip counts as one part. |
+| `--restarts N` | Packs N more times, varying the pairing and strip rules (if pairing), the placement rule, the part order, and the first part's starting rotation, and keeps the best. The first run is always plain `pyfit`, so the result is never worse than the default; with `--pair-triangles`, the next runs are the quick paired ones, so 6 or more restarts are never worse than `--pair-triangles` alone either. | About one plain run each. |
+| `--anneal N` | Then refines the best layout with N steps of simulated annealing: swap two parts in the packing order, move one, or turn one, re-pack, and keep the change if it helps (and, early on, sometimes even if it doesn't, to escape a dead end). | Much cheaper per step than a restart: each part's rotation is fixed. |
+| `--seed N` | Seeds the random choices, so the same job and options give the same layout. Default 0. | — |
+| `--time-limit SECONDS` | Stops starting new runs after this long; the best layout so far is used. | — |
+
+Layouts are compared by one **score** (lower is better): the number of sheets, plus the average of two fractions of the last sheet, how full it is and how much of it its **envelope** covers (the rectangle from the sheet's corner to the furthest point any part reaches). Fewer sheets always win; then a last sheet holding less (the rest went onto earlier sheets); then a more compact one, leaving one large usable offcut instead of scattered slivers. A search adds a `"search"` object to the report with the score, the winning strategy, each sheet's envelope, and how many runs it made.
+
+Search runs after the first use **precise contact**, and most of them rank positions by the placed outline's bounding box (rather than by where each part's local origin happens to land, as plain `pyfit` does; see "Known limitations"). Precise contact lets parts sit flush against each other even when their coordinates are irrational, as triangles' usually are (see "A second gotcha" below).
+
+Some measured results, each checked independently with `shapely` for overlaps and containment:
+
+- **8 equilateral + 13 isosceles frequency-2 dome panels on a 2×2 sheet:** plain `pyfit` needs two sheets; `--pair-triangles` fits all 21 on one (78.4% used) in about a second, matching a hand layout.
+- **The whole frequency-2 dome** (60 isosceles + 20 equilateral panels, 2×2 sheets): plain `pyfit`, 5 sheets in 189 s; `--pair-triangles`, 4 sheets in 14 s.
+- **Ten 3-4-5 right triangles on a 6×8 sheet:** paired into 3×4 rectangles, two sheets, the first 100% used.
+- **5 squares, 9 right triangles, and 4 L-shapes on a 4×3 sheet:** still two sheets, but sheet 1 goes from 75.4% used (plain) to 86.7% (`--pair-triangles`, alone or with `--restarts 8`) to 92.7% (`--pair-triangles --restarts 8 --anneal 200`, default seed), leaving the second sheet emptier.
+
 ## MCP interface
 
 For agentic use (an LLM assistant interactively nesting parts), install the `mcp` extra:
@@ -90,18 +113,18 @@ For agentic use (an LLM assistant interactively nesting parts), install the `mcp
 pip install "pyfit-agentic-polygon-nesting[mcp]"
 ```
 
-This provides a `pyfit-mcp` console command: an [MCP](https://modelcontextprotocol.io) server (stdio transport) exposing four tools, all sharing one parameter schema (`sheet_width`, `sheet_height`, `parts` — a list of job-spec part dicts, see above — and `rotation_step_degrees`):
+This provides a `pyfit-mcp` console command: an [MCP](https://modelcontextprotocol.io) server (stdio transport) exposing four tools, all sharing one parameter schema (`sheet_width`, `sheet_height`, `parts` — a list of job-spec part dicts, see above — and `rotation_step_degrees`, plus the optional search's `pair_triangles`, `restarts`, `anneal_iterations`, `seed`, and `time_limit_seconds`; see "Searching for a tighter layout" above):
 
 | Tool | Purpose |
 |---|---|
-| `design_nest` | Packs the parts (no files written) and returns sheets-used and per-sheet utilization — a cheap way to try job specs. |
+| `design_nest` | Packs the parts (no files written) and returns sheets-used and per-sheet utilization (plus the `"search"` summary, if a search ran) — a cheap way to try job specs. |
 | `preview_nest` | Renders each sheet's 2D layout and returns them as inline images, so a result can be seen in-conversation before any file is written. |
 | `get_nest_report` | Returns the full placement report (sheet index, position, rotation, mirror flag per part instance) as structured data, no files. |
 | `export_nest` | Writes one DXF per sheet actually used to disk (optionally a preview PNG too, via `preview=True`). Returns the paths written plus the full placement report. |
 
 Configure it in an MCP client (e.g. Claude Code/Desktop) by pointing at the `pyfit-mcp` command. All four tools share the same validation as the CLI (`pyfit/api.py:run_nest`/`load_part`) — a malformed job spec or an out-of-range rotation step raises a clear error rather than producing a bad or silent result.
 
-All four tools also report [MCP progress notifications](https://modelcontextprotocol.io) on a large job, if the calling client requested them (i.e. sent a progress token): a heartbeat each time the packer tries a sheet for the current part instance, so a slow call doesn't look frozen mid-request. This works because packing itself runs in a worker thread while the tool `await`s it, keeping the server's event loop free to actually send those notifications out. With no progress token (or when calling the tool functions directly, e.g. in tests), this is simply a no-op.
+All four tools also report [MCP progress notifications](https://modelcontextprotocol.io) on a large job, if the calling client requested them (i.e. sent a progress token): a heartbeat each time the packer tries a sheet for the current part instance, so a slow call doesn't look frozen mid-request. During a search, progress counts finished search runs plus the fraction of the current run's parts placed, so it keeps rising across runs instead of starting over with each one. This works because packing itself runs in a worker thread while the tool `await`s it, keeping the server's event loop free to actually send those notifications out. With no progress token (or when calling the tool functions directly, e.g. in tests), this is simply a no-op.
 
 ## OpenClaw skill
 
@@ -122,17 +145,30 @@ A closed 2D shape's set of legal (non-overlapping) placements relative to anothe
 
 On top of that primitive, `pyfit` runs a **bottom-left-fill heuristic**: place the largest parts first, and for each part instance, try a range of rotation angles (and mirrored orientations, unless `allow_mirror` is `false`) at a configurable step size (`-R/--rotation-step`, default 15°), computing the combined set of valid positions against every already-placed part plus the sheet boundary, and picking the leftmost-then-bottommost one. Each part instance tries every already-opened sheet in order, earliest first, before a new one gets opened — so leftover scrap on an earlier sheet gets reused instead of every miss immediately starting a fresh sheet.
 
-This is a **heuristic, not a globally optimal solver** — irregular 2D bin-packing is NP-hard, and this is the same family of approach used by tools like SVGnest/DeepNest. A refinement pass (simulated annealing or genetic reordering on top of this base placement) would be a natural future improvement, not something this MVP attempts.
+This is a **heuristic, not a globally optimal solver** — irregular 2D bin-packing is NP-hard, and this is the same family of approach used by tools like SVGnest/DeepNest. The optional search (`pyfit/search.py`, see "Searching for a tighter layout" above) builds on this same placement step rather than replacing it: triangle pairing changes what gets placed, multi-start changes the order and rules it's placed by, and simulated annealing refines the order and rotations of the best result. It finds better layouts, but still not provably optimal ones.
 
-**Complexity.** For one part instance trying one sheet, the candidate-point search costs O(P) no-fit-polygon computations plus O(P²) pairwise NFP-ring intersection checks, where P is the number of parts already placed on that sheet. That repeats once per candidate orientation (O(360 / rotation_step_degrees) of them) and, when scrap reuse forces trying more than one already-opened sheet, once per sheet tried — so a full run of N part instances costs on the order of N × orientations × P² geometry operations in the worst case. This is exactly why a finer `-R/--rotation-step` and heavier scrap reuse (more, fuller sheets to search) directly trade off against wall-clock time, as measured below.
+**Complexity.** For one part instance trying one sheet, the candidate-point search costs O(P) no-fit-polygon computations plus O(P²) pairwise NFP-ring intersection checks, where P is the number of parts already placed on that sheet. That repeats once per candidate orientation (O(360 / rotation_step_degrees) of them) and, when scrap reuse forces trying more than one already-opened sheet, once per sheet tried — so a full run of N part instances costs on the order of N × orientations × P² geometry operations in the worst case. This is exactly why a finer `-R/--rotation-step` and heavier scrap reuse (more, fuller sheets to search) directly trade off against wall-clock time, as measured below. In practice, overlap checks run on candidates in rank order and stop at the first valid one, and a placed part whose bounding box can't touch a candidate's is skipped without any polygon intersection, so most candidates never pay for a check (2.4 to 3 times faster than checking them all, with identical results).
 
 ### A real gotcha worth knowing about
 
 `pyclipper.MinkowskiSum` on a closed path doesn't return a single resolved polygon — it returns the *raw* sweep contours, which for a small pattern swept around a larger path includes an inner contour that looks like a hole but isn't one (the Minkowski sum of two convex filled shapes is always itself convex, hence never has a hole — verified against an independent ground truth, the convex hull of all pairwise vertex sums, on a case where the raw Clipper output was misleading). The fix, in `pyfit/nfp.py`, is to treat every returned contour as an independent solid region and take their union via `shapely` rather than trusting Clipper's own winding-direction-implied fill rule. This assumes the true NFP has no legitimate holes, which holds for the convex/simple shapes this package targets, but would be wrong for a genuinely non-convex shape with a real unreachable pocket — out of scope here.
 
+### A second gotcha: flush contact and rounding
+
+pyclipper works in integers, so `pyfit` scales coordinates by 10⁶ and rounds. For shapes with whole-number coordinates (the unit squares of the first tests) that's exact. For irrational coordinates (every pyLair triangle) it isn't: the NFP vertex that should put a part exactly flush against another lands up to half a millionth of a unit inside it, an overlap of about 3×10⁻⁸ of area for two frequency-2 panel pairs sharing an edge. The default overlap tolerance is 10⁻⁹, so the flush position is rejected and the part goes somewhere worse. This is a large part of why plain `pyfit` leaves triangle layouts scattered.
+
+The search's **precise contact** (`packer.py`, `CONTACT_DEPTH_TOLERANCE`) computes NFPs on a 10⁹ grid instead and accepts overlaps no deeper, on average along the moving part's outline, than four of those grid steps (4×10⁻⁹ units), far below any cutting tolerance. It's off for plain `pyfit`, and for a search's first run, so the default's results don't change.
+
+### A third gotcha: self-touching contours
+
+The raw Minkowski contours aren't always valid polygons either: a parallelogram and a triangle, both convex, gave a contour pinched at one point, which `shapely`'s union refuses (`TopologyException: side location conflict`). `nfp.py` now splits any invalid contour into valid pieces (`make_valid`) before the union, keeping every filled piece; valid contours are untouched. The regression test checks the result against the convex hull of every pairwise vertex difference.
+
 ### Known limitations
 
 - **Candidate placement points aren't fully exhaustive.** The bottom-left-fill search considers the sheet's own corners, every NFP vertex, every NFP-vs-sheet-boundary crossing, and every NFP-vs-NFP crossing between different already-placed parts — this is what lets, for example, six unit squares tile a 3×2 sheet perfectly rather than needlessly spilling onto a second sheet. It still isn't full NFP-boundary tracing, so it can occasionally miss an even tighter placement. Every candidate is explicitly re-validated for overlap and sheet containment before being accepted, though, so this can only produce a *non-optimal* placement, never an *invalid* one.
+- **The default placement rule compares parts' local origins.** Plain `pyfit` ranks positions by where each part's local origin lands, leftmost then lowest. Within one rotation that's the same as ranking by the part's outline, but across rotations it compares wherever the origin happens to sit inside each rotated outline, so it can prefer a rotation that actually sits further right. The search's other placement rules (`left`, `bottom`, `envelope` in `packer.PRIORITIES`) rank by the placed outline's bounding box instead. The default keeps the old rule, and the default contact tolerance (see above), so results already published stay reproducible.
+- **The search costs time in proportion to what you ask for.** A restart costs about as much as a plain run (with `--pair-triangles`, the first, plain run of a multi-start is usually the slowest by far, since pairing makes the rest quicker), so `--restarts` on a large job can take minutes; use `--time-limit` to cap it. Annealing steps are cheap per step but add up.
+- **Pairing handles triangles only.** Other shapes are packed one by one, as before.
 - **Rectangular sheets only.** No support (yet) for irregular stock outlines or offcuts with existing cutouts.
 - **Reusing scrap across sheets costs real search time on large, many-sheet jobs.** Every part instance now tries each already-opened sheet in turn, and each try means a full NFP-based candidate search against everything already placed there. A cheap area check skips sheets with too little *aggregate* remaining area to possibly fit (an exact, safe filter — it never wrongly skips a sheet that could actually fit), but a sheet can still have plenty of leftover area in a shape nothing fits, and that case still costs a full search per miss. Measured on a real 40-panel, 3-sheet job of small pyLair triangles: about 3x slower than the previous (no-reuse) behavior at the default rotation step, but back to roughly the same speed at a coarser one. `-R/--rotation-step` is the direct lever for this trade-off (fewer tried orientations means fewer NFP computations per sheet-miss) — widen it for a large job if packing feels slow, at the cost of a somewhat coarser search.
 
@@ -142,11 +178,13 @@ This is a **heuristic, not a globally optimal solver** — irregular 2D bin-pack
 |---|---|
 | `pyfit/geometry.py` | `Part`/`Sheet`/`Placement`/`NestResult` data model, plus polygon transforms (rotate/mirror/translate about a local origin) and area/bounding-box helpers. |
 | `pyfit/nfp.py` | No-fit-polygon computation via `pyclipper`, with the Minkowski-sum union fix described above. |
-| `pyfit/packer.py` | The bottom-left-fill placement heuristic, including trying every already-opened sheet in order before starting a new one, plus an optional `on_progress` callback (a heartbeat, fired per sheet tried per part instance) for the CLI/MCP progress reporting described above. |
+| `pyfit/packer.py` | The bottom-left-fill placement heuristic, including trying every already-opened sheet in order before starting a new one, plus an optional `on_progress` callback (a heartbeat, fired per sheet tried per part instance) for the CLI/MCP progress reporting described above. `pack()` is the default; `_pack_sequence()` is the shared core, taking a part order, per-part orientations, a placement priority, and precise contact. |
+| `pyfit/pairing.py` | Triangle pairing: pairs and strips of triangles as parallelogram "compound" parts, and splitting placed compounds back into triangle placements. |
+| `pyfit/search.py` | The optional search: the layout score, multi-start strategies, and simulated annealing, all built on `packer._pack_sequence()`. |
 | `pyfit/sheet.py` | Sheet-boundary containment (`inner_fit_bounds`, exact for a rectangular sheet via bounding-box math, no NFP needed) and utilization reporting. |
 | `pyfit/io_dxf.py` | A minimal hand-written raw DXF reader (reconstructs closed loops from independent `LINE` entities, e.g. pyLair's face templates) and writer (one file per sheet), with no DXF library dependency — matching pyLair's own writers. |
 | `pyfit/preview.py` | Renders a quick 2D preview PNG (`-P/--preview`) of a sheet's layout (boundary plus every placed part's outline), the same role as pyLair's own preview module. |
-| `pyfit/api.py` | Programmatic entry point shared by the CLI and the MCP server: `run_nest(...)`/`load_part(...)` (job-spec parsing and packing) and `nest_result_report(...)`/`write_nest_files(...)` (structured report and file output), all `ValueError`-raising on bad input rather than printing and exiting. |
+| `pyfit/api.py` | Programmatic entry point shared by the CLI and the MCP server: `run_nest(...)`/`load_part(...)` (job-spec parsing and packing, plain or with the optional search) and `nest_result_report(...)`/`write_nest_files(...)` (structured report and file output), all `ValueError`-raising on bad input rather than printing and exiting. |
 | `pyfit/mcp_server.py` | MCP server (`pyfit-mcp` console command, optional `mcp` extra): `design_nest`/`preview_nest`/`get_nest_report`/`export_nest` tools built on `pyfit/api.py`. |
 | `pyfit/cli.py` | `argparse`-based command-line entry point, built on `pyfit/api.py`. |
 | `tests/` | pytest suite: unit tests per module, plus subprocess-level CLI integration tests. |

@@ -75,8 +75,24 @@ Reach for `pyfit` whenever the user wants to:
    denser but slower search — default 15 degrees, must be greater than 0 and
    less than 360).
 
+4. If the layout looks wasteful, search for a tighter one (all optional,
+   combine freely; a search adds a `"search"` object to the report, with
+   a `score` where lower is better: sheets used, plus a fraction for how
+   full and how compact the last sheet is):
+
+   - `--pair-triangles`: nest triangle parts as parallelograms and strips
+     of pairs. Try this first for triangle panels (e.g. pyLair's): it is
+     quick and often saves whole sheets. Never mirrors parts.
+   - `--restarts N`: N more runs with different strategies, keeping the
+     best; the first run is plain pyfit, so the result is never worse.
+     Each costs about one plain run, so keep N small on a big job.
+   - `--anneal N`: then N cheap simulated-annealing steps refining the
+     best layout.
+   - `--seed N` (default 0) for reproducible results, `--time-limit
+     SECONDS` to cap the search.
+
 A malformed job spec (missing fields, wrong types, an out-of-range rotation
-step) makes `pyfit` exit non-zero with a clear error message on stderr;
+step or search option) makes `pyfit` exit non-zero with a clear error message on stderr;
 stdout is reserved for the JSON report on success, so it's safe to always
 try parsing stdout as JSON when the exit code is 0.
 
@@ -86,5 +102,7 @@ If direct tool calls (rather than shelling out and parsing stdout) are
 preferred, `pyfit` also ships an MCP server (`pyfit-mcp`, requires the `mcp`
 extra: `pip install "pyfit-agentic-polygon-nesting[mcp]"`) exposing
 `design_nest`, `preview_nest`, `get_nest_report`, and `export_nest` tools
-over the same job-spec schema described above. See this project's README
+over the same job-spec schema described above (with the search options as
+`pair_triangles`, `restarts`, `anneal_iterations`, `seed`, and
+`time_limit_seconds`). See this project's README
 for how to point an MCP-capable client at it.
