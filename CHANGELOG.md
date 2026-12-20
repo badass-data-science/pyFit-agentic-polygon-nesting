@@ -22,6 +22,12 @@ by date instead.
   pyFit spreads over two, is now found in about a second; a whole
   frequency-2 dome's panels drop from 5 sheets to 4.
 - Placement priorities `bottom` and `envelope` for the search.
+- Clearance for the cutter's kerf (`pyfit/clearance.py`): `--spacing GAP`
+  keeps at least that gap between parts, and `--sheet-margin GAP` at least
+  that gap from the sheet's edges (`spacing` and `sheet_margin` on
+  `api.run_nest` and all four MCP tools). Outlines are packed enlarged by
+  half the spacing, with mitred corners; reports and DXF files show the
+  true outlines. Both default to 0, which changes nothing.
 
 ### Changed
 

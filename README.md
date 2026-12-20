@@ -78,6 +78,19 @@ A job spec is JSON describing the sheet size and the parts to nest:
 
 Each part gives its outline either as `"dxf"` (a path to a DXF file containing exactly one closed loop) or `"polygon"` (an inline list of `[x, y]` points), a `"quantity"`, and optionally `"allow_mirror"` (default `true`; set `false` for chirality-sensitive material, where flipping a shape over isn't the same as another copy of it — e.g. wood grain, a printed pattern, or a one-sided finish).
 
+### Leaving room for the cutter
+
+A laser beam, router bit, or saw blade removes a strip of material as it cuts, its **kerf**: a few tenths of a millimeter for a laser, the bit's whole diameter for a router. By default `pyfit` lets parts touch each other and the sheet's edges, so a cutter following each outline eats into the neighboring part, or runs off a rough sheet edge. Two options leave room, both in the job's units:
+
+| Option | What it keeps |
+|---|---|
+| `--spacing GAP` | At least `GAP` between any two parts' outlines. Use the kerf, plus any extra clearance you want. |
+| `--sheet-margin GAP` | At least `GAP` between any part and the sheet's edges, for rough or out-of-square stock edges, or clamps. |
+
+`pyfit` packs each outline enlarged by half the spacing, with sharp (mitred) corners, so two enlarged outlines that touch leave their true outlines the full spacing apart; corner gaps can come out wider, never narrower. Reports, previews, and DXF files always show the **true** outlines, at the positions to cut, and utilization is measured with the true parts on the real sheet. Both default to 0, which packs exactly as before. They combine with every search option: an enlarged triangle is still a triangle, so `--pair-triangles` still pairs it.
+
+Clearance costs material. On 13 isosceles and 8 equilateral frequency-2 dome panels (edges about 0.55 and 0.62), `--pair-triangles` fits all 21 on one 2×2 sheet; with `--spacing 0.01`, it needs two.
+
 ### Using pyLair's panel templates as input
 
 pyLair's `-T/--face-templates` flag writes one DXF cutting template per unique panel shape (`<output>_facetype1.dxf`, ...) and reports a `panel_count` for each in its Bill of Materials. Point a `pyfit` job spec's `"dxf"` fields at those files and their `"quantity"` at the reported counts, and `pyfit` will figure out how to arrange them on your actual stock. There's no code coupling between the two projects — pyLair writes plain DXF files, and `pyfit`'s DXF importer doesn't know or care where a shape came from, the same way any CAD tool could read pyLair's output.
@@ -113,7 +126,7 @@ For agentic use (an LLM assistant interactively nesting parts), install the `mcp
 pip install "pyfit-agentic-polygon-nesting[mcp]"
 ```
 
-This provides a `pyfit-mcp` console command: an [MCP](https://modelcontextprotocol.io) server (stdio transport) exposing four tools, all sharing one parameter schema (`sheet_width`, `sheet_height`, `parts` — a list of job-spec part dicts, see above — and `rotation_step_degrees`, plus the optional search's `pair_triangles`, `restarts`, `anneal_iterations`, `seed`, and `time_limit_seconds`; see "Searching for a tighter layout" above):
+This provides a `pyfit-mcp` console command: an [MCP](https://modelcontextprotocol.io) server (stdio transport) exposing four tools, all sharing one parameter schema (`sheet_width`, `sheet_height`, `parts` — a list of job-spec part dicts, see above — and `rotation_step_degrees`, plus the optional search's `pair_triangles`, `restarts`, `anneal_iterations`, `seed`, and `time_limit_seconds`, and the clearances `spacing` and `sheet_margin`; see "Searching for a tighter layout" and "Leaving room for the cutter" above):
 
 | Tool | Purpose |
 |---|---|
@@ -173,6 +186,7 @@ Until 2026-12-20, `pyfit` ranked positions by where each part's *local origin* l
 - **Better placement isn't always fewer sheets.** Fair ranking and precise contact use fewer sheets on most jobs tried (100 sheets against 103 across eight jobs, mostly pyLair dome panels), but a greedy pass with no lookahead can still lose a sheet on a given job.
 - **The search costs time in proportion to what you ask for.** A restart costs about as much as a plain run (with `--pair-triangles`, the first, plain run of a multi-start is usually the slowest by far, since pairing makes the rest quicker), so `--restarts` on a large job can take minutes; use `--time-limit` to cap it. Annealing steps are cheap per step but add up.
 - **Pairing handles triangles only.** Other shapes are packed one by one, as before.
+- **One clearance for every part, and no shared cuts.** `--spacing` applies the same gap everywhere; parts that could share a single cut line (common-line cutting) are still written as separate closed outlines.
 - **Rectangular sheets only.** No support (yet) for irregular stock outlines or offcuts with existing cutouts.
 - **Reusing scrap across sheets costs real search time on large, many-sheet jobs.** Every part instance now tries each already-opened sheet in turn, and each try means a full NFP-based candidate search against everything already placed there. A cheap area check skips sheets with too little *aggregate* remaining area to possibly fit (an exact, safe filter — it never wrongly skips a sheet that could actually fit), but a sheet can still have plenty of leftover area in a shape nothing fits, and that case still costs a full search per miss. Measured on a real 40-panel, 3-sheet job of small pyLair triangles: about 3x slower than the previous (no-reuse) behavior at the default rotation step, but back to roughly the same speed at a coarser one. `-R/--rotation-step` is the direct lever for this trade-off (fewer tried orientations means fewer NFP computations per sheet-miss) — widen it for a large job if packing feels slow, at the cost of a somewhat coarser search.
 
@@ -185,6 +199,7 @@ Until 2026-12-20, `pyfit` ranked positions by where each part's *local origin* l
 | `pyfit/packer.py` | The bottom-left-fill placement heuristic, including trying every already-opened sheet in order before starting a new one, plus an optional `on_progress` callback (a heartbeat, fired per sheet tried per part instance) for the CLI/MCP progress reporting described above. `pack()` is the default; `_pack_sequence()` is the shared core, taking a part order, per-part orientations, a placement priority, and precise contact. |
 | `pyfit/pairing.py` | Triangle pairing: pairs and strips of triangles as parallelogram "compound" parts, and splitting placed compounds back into triangle placements. |
 | `pyfit/search.py` | The optional search: the layout score, multi-start strategies, and simulated annealing, all built on `packer._pack_sequence()`. |
+| `pyfit/clearance.py` | `--spacing` and `--sheet-margin`: enlarging outlines and adjusting the sheet before packing, and restoring the true outlines afterward. |
 | `pyfit/sheet.py` | Sheet-boundary containment (`inner_fit_bounds`, exact for a rectangular sheet via bounding-box math, no NFP needed) and utilization reporting. |
 | `pyfit/io_dxf.py` | A minimal hand-written raw DXF reader (reconstructs closed loops from independent `LINE` entities, e.g. pyLair's face templates) and writer (one file per sheet), with no DXF library dependency — matching pyLair's own writers. |
 | `pyfit/preview.py` | Renders a quick 2D preview PNG (`-P/--preview`) of a sheet's layout (boundary plus every placed part's outline), the same role as pyLair's own preview module. |

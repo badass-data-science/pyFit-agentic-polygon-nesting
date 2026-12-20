@@ -301,3 +301,35 @@ def test_negative_restarts_are_refused(tmp_path):
     result = run_cli(["-j", str(job), "-o", str(tmp_path / "nest"), "--restarts", "-1"])
     assert result.returncode != 0
     assert "--restarts" in result.stderr
+
+
+def test_clearance_flags_keep_parts_apart_and_off_the_edges(tmp_path):
+    job = tmp_path / "job.json"
+    job.write_text(
+        json.dumps(
+            {
+                "sheet": {"width": 3, "height": 2},
+                "parts": [
+                    {"name": "sq", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]], "quantity": 2}
+                ],
+            }
+        )
+    )
+
+    result = run_cli(
+        ["-j", str(job), "-o", str(tmp_path / "nest"), "-R", "90", "-q"]
+        + ["--spacing", "0.2", "--sheet-margin", "0.1"]
+    )
+
+    assert result.returncode == 0, result.stderr
+    positions = sorted(tuple(p["position"]) for p in json.loads(result.stdout)["placements"])
+    # the first square sits 0.1 in from the corner; the second can't stack
+    # above it (0.1 + 1 + 0.2 + 1 + 0.1 = 2.4 > 2), so it goes 0.2 to its right
+    assert positions == [(0.1, 0.1), (1.3, 0.1)]
+
+
+def test_negative_spacing_is_refused(tmp_path):
+    job = _triangle_job(tmp_path)
+    result = run_cli(["-j", str(job), "-o", str(tmp_path / "nest"), "--spacing", "-1"])
+    assert result.returncode != 0
+    assert "--spacing must be zero or more" in result.stderr

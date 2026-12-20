@@ -44,7 +44,10 @@ mcp = FastMCP("pyfit")
 #   sheet_width, sheet_height, parts, rotation_step_degrees, and the
 #   optional search's pair_triangles, restarts, anneal_iterations, seed,
 #   time_limit_seconds (see api.run_nest and search.search; all off by
-#   default, which gives plain pyFit's one bottom-left-fill pass)
+#   default, which gives plain pyFit's one bottom-left-fill pass), and
+#   spacing and sheet_margin, the clearances left for the cutter between
+#   parts and from the sheet's edges (see clearance.py; both default to 0,
+#   parts packed flush)
 # `parts` is a list of job-spec part dicts, each: {"name", "quantity",
 # "dxf" (path to a DXF file with exactly one closed loop) or "polygon"
 # (inline [[x, y], ...] list), "allow_mirror" (optional, default true)}.
@@ -74,12 +77,14 @@ def _job(sheet_width: float, sheet_height: float, parts: list[dict]) -> dict:
     return {"sheet": {"width": sheet_width, "height": sheet_height}, "parts": parts}
 
 
-def _search_options(
+def _options(
     pair_triangles: bool,
     restarts: int,
     anneal_iterations: int,
     seed: int,
     time_limit_seconds: float | None,
+    spacing: float,
+    sheet_margin: float,
 ) -> dict:
     return {
         "pair_triangles": pair_triangles,
@@ -87,11 +92,13 @@ def _search_options(
         "anneal_iterations": anneal_iterations,
         "seed": seed,
         "time_limit_seconds": time_limit_seconds,
+        "spacing": spacing,
+        "sheet_margin": sheet_margin,
     }
 
 
 async def _run_nest(
-    job: dict, rotation_step_degrees: float, ctx: Context | None, search: dict
+    job: dict, rotation_step_degrees: float, ctx: Context | None, options: dict
 ) -> tuple[Sheet, NestResult]:
     loop = asyncio.get_running_loop()
 
@@ -112,7 +119,7 @@ async def _run_nest(
         asyncio.run_coroutine_threadsafe(ctx.report_progress(progress, runs_planned, message), loop)
 
     searching = search_requested(
-        search["pair_triangles"], search["restarts"], search["anneal_iterations"]
+        options["pair_triangles"], options["restarts"], options["anneal_iterations"]
     )
     return await asyncio.to_thread(
         run_nest,
@@ -120,7 +127,7 @@ async def _run_nest(
         rotation_step_degrees=rotation_step_degrees,
         on_progress=on_progress if ctx is not None and not searching else None,
         on_search_progress=on_search_progress if ctx is not None and searching else None,
-        **search,
+        **options,
     )
 
 
@@ -135,6 +142,8 @@ async def design_nest(
     anneal_iterations: int = 0,
     seed: int = 0,
     time_limit_seconds: float | None = None,
+    spacing: float = 0.0,
+    sheet_margin: float = 0.0,
     ctx: Context | None = None,
 ) -> dict:
     """Pack a set of parts onto sheet stock (no files written) and return
@@ -155,12 +164,27 @@ async def design_nest(
     layout's score (sheets used plus a fraction for how full and how
     compact the last sheet is; lower is better), the winning strategy,
     and each sheet's envelope (the rectangle its parts occupy from the
-    sheet's corner; the rest is one offcut)."""
+    sheet's corner; the rest is one offcut).
+
+    spacing leaves at least that gap between any two parts, and
+    sheet_margin at least that gap between any part and the sheet's edge,
+    in the job's units: room for the cutter's kerf (the width of material
+    a laser, router bit, or blade removes). Both default to 0, which packs
+    parts flush; positions and outlines in results are always the parts'
+    true outlines."""
     _sheet, result = await _run_nest(
         _job(sheet_width, sheet_height, parts),
         rotation_step_degrees,
         ctx,
-        _search_options(pair_triangles, restarts, anneal_iterations, seed, time_limit_seconds),
+        _options(
+            pair_triangles,
+            restarts,
+            anneal_iterations,
+            seed,
+            time_limit_seconds,
+            spacing,
+            sheet_margin,
+        ),
     )
     summary = {
         "sheets_used": result.sheets_used,
@@ -182,6 +206,8 @@ async def preview_nest(
     anneal_iterations: int = 0,
     seed: int = 0,
     time_limit_seconds: float | None = None,
+    spacing: float = 0.0,
+    sheet_margin: float = 0.0,
     ctx: Context | None = None,
 ) -> list:
     """Render a quick 2D preview of every sheet's layout (boundary plus
@@ -189,14 +215,22 @@ async def preview_nest(
     inline as images, so a nesting result can be seen in-conversation
     before committing to any file export. Reports MCP progress (a
     placement heartbeat) on a large job if the caller requested it.
-    Takes the same optional search parameters as design_nest
-    (pair_triangles, restarts, anneal_iterations, seed,
-    time_limit_seconds)."""
+    Takes the same optional search and clearance parameters as
+    design_nest (pair_triangles, restarts, anneal_iterations, seed,
+    time_limit_seconds, spacing, sheet_margin)."""
     sheet, result = await _run_nest(
         _job(sheet_width, sheet_height, parts),
         rotation_step_degrees,
         ctx,
-        _search_options(pair_triangles, restarts, anneal_iterations, seed, time_limit_seconds),
+        _options(
+            pair_triangles,
+            restarts,
+            anneal_iterations,
+            seed,
+            time_limit_seconds,
+            spacing,
+            sheet_margin,
+        ),
     )
     content: list = []
     for sheet_index in range(result.sheets_used):
@@ -226,6 +260,8 @@ async def get_nest_report(
     anneal_iterations: int = 0,
     seed: int = 0,
     time_limit_seconds: float | None = None,
+    spacing: float = 0.0,
+    sheet_margin: float = 0.0,
     ctx: Context | None = None,
 ) -> dict:
     """Pack a set of parts onto sheet stock and return the full placement
@@ -233,13 +269,22 @@ async def get_nest_report(
     every part instance's sheet index, position, rotation, and mirror
     flag) without writing any files. Reports MCP progress (a placement
     heartbeat) on a large job if the caller requested it. Takes the same
-    optional search parameters as design_nest (pair_triangles, restarts,
-    anneal_iterations, seed, time_limit_seconds)."""
+    optional search and clearance parameters as design_nest
+    (pair_triangles, restarts, anneal_iterations, seed,
+    time_limit_seconds, spacing, sheet_margin)."""
     _sheet, result = await _run_nest(
         _job(sheet_width, sheet_height, parts),
         rotation_step_degrees,
         ctx,
-        _search_options(pair_triangles, restarts, anneal_iterations, seed, time_limit_seconds),
+        _options(
+            pair_triangles,
+            restarts,
+            anneal_iterations,
+            seed,
+            time_limit_seconds,
+            spacing,
+            sheet_margin,
+        ),
     )
     return nest_result_report(result)
 
@@ -257,6 +302,8 @@ async def export_nest(
     anneal_iterations: int = 0,
     seed: int = 0,
     time_limit_seconds: float | None = None,
+    spacing: float = 0.0,
+    sheet_margin: float = 0.0,
     ctx: Context | None = None,
 ) -> dict:
     """Pack a set of parts and write output files to disk (mirrors the
@@ -265,14 +312,22 @@ async def export_nest(
     "<output_path>_sheet<N>.png". Returns the list of files written
     alongside the full placement report. Reports MCP progress (a
     placement heartbeat) on a large job if the caller requested it.
-    Takes the same optional search parameters as design_nest
-    (pair_triangles, restarts, anneal_iterations, seed,
-    time_limit_seconds)."""
+    Takes the same optional search and clearance parameters as
+    design_nest (pair_triangles, restarts, anneal_iterations, seed,
+    time_limit_seconds, spacing, sheet_margin)."""
     sheet, result = await _run_nest(
         _job(sheet_width, sheet_height, parts),
         rotation_step_degrees,
         ctx,
-        _search_options(pair_triangles, restarts, anneal_iterations, seed, time_limit_seconds),
+        _options(
+            pair_triangles,
+            restarts,
+            anneal_iterations,
+            seed,
+            time_limit_seconds,
+            spacing,
+            sheet_margin,
+        ),
     )
     files_written = write_nest_files(sheet, result, output_path, preview=preview)
     report = nest_result_report(result)
