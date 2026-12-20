@@ -245,3 +245,59 @@ def test_quiet_flag_suppresses_the_progress_heartbeat(tmp_path):
 
     assert result.returncode == 0
     assert result.stderr == ""
+
+
+def _triangle_job(tmp_path):
+    job = tmp_path / "job.json"
+    job.write_text(
+        json.dumps(
+            {
+                "sheet": {"width": 3, "height": 3},
+                "parts": [{"name": "tri", "polygon": [[0, 0], [1.3, 0], [0, 0.9]], "quantity": 6}],
+            }
+        )
+    )
+    return job
+
+
+def test_search_flags_add_a_search_summary_to_the_report(tmp_path):
+    job = _triangle_job(tmp_path)
+    out = tmp_path / "nest"
+
+    result = run_cli(
+        [
+            "-j",
+            str(job),
+            "-o",
+            str(out),
+            "-R",
+            "45",
+            "--pair-triangles",
+            "--restarts",
+            "1",
+            "--anneal",
+            "3",
+            "--seed",
+            "7",
+        ]
+    )
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["search"]["runs"] == 5
+    assert len(report["placements"]) == 6
+    assert json.loads((tmp_path / "nest_report.json").read_text()) == report
+
+
+def test_a_plain_run_reports_no_search(tmp_path):
+    job = _triangle_job(tmp_path)
+    result = run_cli(["-j", str(job), "-o", str(tmp_path / "nest"), "-R", "90", "-q"])
+    assert result.returncode == 0, result.stderr
+    assert "search" not in json.loads(result.stdout)
+
+
+def test_negative_restarts_are_refused(tmp_path):
+    job = _triangle_job(tmp_path)
+    result = run_cli(["-j", str(job), "-o", str(tmp_path / "nest"), "--restarts", "-1"])
+    assert result.returncode != 0
+    assert "--restarts" in result.stderr

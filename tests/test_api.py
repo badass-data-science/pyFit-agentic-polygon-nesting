@@ -106,3 +106,57 @@ def test_write_nest_files_preview_true_also_writes_png(tmp_path):
     files = write_nest_files(sheet, result, str(out), preview=True)
 
     assert files == [str(out) + "_sheet1.dxf", str(out) + "_sheet1.png"]
+
+
+_TRIANGLE = [[0, 0], [1.3, 0], [0, 0.9]]
+
+
+def test_a_plain_run_has_no_search_summary():
+    _sheet, result = run_nest(
+        {
+            "sheet": {"width": 3, "height": 2},
+            "parts": [{"name": "sq", "polygon": UNIT_SQUARE, "quantity": 6}],
+        },
+        rotation_step_degrees=90.0,
+    )
+    assert result.search is None
+    assert "search" not in nest_result_report(result)
+
+
+def test_search_options_turn_on_the_search_and_its_summary():
+    job = {
+        "sheet": {"width": 3, "height": 3},
+        "parts": [{"name": "tri", "polygon": _TRIANGLE, "quantity": 6}],
+    }
+    calls = []
+
+    _sheet, result = run_nest(
+        job,
+        rotation_step_degrees=45.0,
+        pair_triangles=True,
+        restarts=1,
+        on_search_progress=lambda *args: calls.append(args),
+    )
+
+    report = nest_result_report(result)
+    assert report["search"]["runs"] == 2
+    assert len(report["placements"]) == 6
+    assert {p["part_name"] for p in report["placements"]} == {"tri"}
+    assert calls
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"restarts": -1}, "--restarts"),
+        ({"anneal_iterations": -2}, "--anneal"),
+        ({"restarts": 1, "time_limit_seconds": 0}, "--time-limit"),
+    ],
+)
+def test_out_of_range_search_options_raise(options, message):
+    job = {
+        "sheet": {"width": 3, "height": 3},
+        "parts": [{"name": "sq", "polygon": UNIT_SQUARE, "quantity": 1}],
+    }
+    with pytest.raises(ValueError, match=message):
+        run_nest(job, **options)

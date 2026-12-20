@@ -37,15 +37,24 @@ from .geometry import Point, orient_ccw
 # coordinates up to roughly +-4.6e18 at this scale).
 SCALE = 10**6
 
+# A finer scale, used by the optional search (see packer.py's
+# `precise_contact`): rounding to SCALE leaves the NFP's vertices up to
+# half a millionth of a unit off, so a part placed flush against another
+# at an NFP vertex can overlap it by a sliver of area -- enough for the
+# packer's overlap check to reject the very positions that tile irrational
+# shapes such as triangles. At 10**9, coordinates up to a few million
+# units still sit far inside pyclipper's integer range.
+PRECISE_SCALE = 10**9
 
-def _to_int(polygon: list[Point]) -> list[tuple[int, int]]:
+
+def _to_int(polygon: list[Point], scale: int = SCALE) -> list[tuple[int, int]]:
     """`polygon`'s coordinates scaled and rounded to pyclipper's integer space."""
-    return [(round(x * SCALE), round(y * SCALE)) for x, y in polygon]
+    return [(round(x * scale), round(y * scale)) for x, y in polygon]
 
 
-def _from_int(polygon: list[tuple[int, int]]) -> list[Point]:
+def _from_int(polygon: list[tuple[int, int]], scale: int = SCALE) -> list[Point]:
     """The inverse of `_to_int`: pyclipper's integer coordinates back to floats."""
-    return [(x / SCALE, y / SCALE) for x, y in polygon]
+    return [(x / scale, y / scale) for x, y in polygon]
 
 
 def _solid_pieces(contour: Polygon) -> list[Polygon]:
@@ -77,7 +86,9 @@ def _solid_pieces(contour: Polygon) -> list[Polygon]:
     return pieces
 
 
-def no_fit_polygon(stationary: list[Point], moving: list[Point]) -> list[list[Point]]:
+def no_fit_polygon(
+    stationary: list[Point], moving: list[Point], scale: int = SCALE
+) -> list[list[Point]]:
     """The outer no-fit-polygon (NFP) of `moving` around a fixed `stationary`.
 
     The NFP is the set of reference-point positions where `moving`
@@ -121,13 +132,18 @@ def no_fit_polygon(stationary: list[Point], moving: list[Point]) -> list[list[Po
 
     Raw contours that aren't valid polygons (self-touching or
     self-crossing) are repaired first; see `_solid_pieces`.
+
+    `scale` is the integer grid pyclipper works on: `SCALE` by default,
+    `PRECISE_SCALE` for the optional search's precise contact.
     """
     reflected_moving = [(-x, -y) for x, y in moving]
-    stationary_int = _to_int(orient_ccw(stationary))
-    reflected_int = _to_int(orient_ccw(reflected_moving))
+    stationary_int = _to_int(orient_ccw(stationary), scale)
+    reflected_int = _to_int(orient_ccw(reflected_moving), scale)
 
     raw_contours = pyclipper.MinkowskiSum(reflected_int, stationary_int, True)
-    solids = [piece for poly in raw_contours for piece in _solid_pieces(Polygon(_from_int(poly)))]
+    solids = [
+        piece for poly in raw_contours for piece in _solid_pieces(Polygon(_from_int(poly, scale)))
+    ]
     resolved = unary_union(solids)
 
     polygons = (

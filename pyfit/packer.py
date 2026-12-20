@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import combinations
@@ -39,11 +40,22 @@ from .geometry import (
     polygon_area,
     transform_polygon,
 )
-from .nfp import no_fit_polygon
+from .nfp import PRECISE_SCALE, SCALE, no_fit_polygon
 from .sheet import inner_fit_bounds, sheet_utilization
 
 OVERLAP_AREA_TOLERANCE = 1e-9
 BOUNDS_TOLERANCE = 1e-9
+
+# With `precise_contact` (used by the optional search in search.py, not by
+# `pack`), NFPs are computed on pyclipper's finer `PRECISE_SCALE` grid, and
+# two parts may overlap by a sliver no deeper, on average along the moving
+# part's outline, than this many grid steps. Without it, a part placed flush
+# against another at an NFP vertex is often rejected, because rounding the
+# NFP to the default grid leaves it overlapping by more than
+# OVERLAP_AREA_TOLERANCE (about 3e-8 of area for two pyLair triangle pairs
+# sharing an edge). Candidates also get snapped into the sheet when they
+# fall outside it by no more than this.
+CONTACT_DEPTH_TOLERANCE = 4.0 / PRECISE_SCALE
 
 
 def _extract_points(geom: BaseGeometry) -> list[tuple[float, float]]:
@@ -79,24 +91,55 @@ def _candidate_orientations(
         angle += rotation_step_degrees
 
 
-# Placement priorities the bottom-left-fill core understands: which way a
-# part "falls" when choosing among its valid candidate positions. "left"
-# (pyFit's default, and the only one `pack` uses) takes the smallest x
-# first, breaking ties by the smallest y; "bottom" takes the smallest y
-# first, breaking ties by the smallest x. They produce noticeably different
-# layouts on the same input, which is why `search.py` tries both.
-PRIORITIES = ("left", "bottom")
+# Placement priorities the bottom-left-fill core understands: how a part's
+# valid candidate positions are ranked, best first.
+#
+# - "origin" (what `pack` uses, and so pyFit's default): the smallest x of the
+#   part's own local origin, then the smallest y. Within one orientation this
+#   is the same as "left", but across orientations it compares wherever the
+#   local origin happens to sit inside each rotated outline, not the outlines
+#   themselves -- so it can prefer an orientation whose outline actually sits
+#   further right. Kept as the default so existing results don't change.
+# - "left": the smallest x of the placed outline's bounding box, then the
+#   smallest y.
+# - "bottom": the smallest y of the placed outline's bounding box, then the
+#   smallest x.
+# - "envelope": the smallest envelope (the rectangle from the sheet's origin
+#   corner to the furthest extent of everything on the sheet, this part
+#   included), then as "left". Keeps the used region compact, leaving the
+#   rest of the sheet as one offcut.
+#
+# They produce noticeably different layouts from the same input, which is
+# why `search.py` tries several.
+PRIORITIES = ("origin", "left", "bottom", "envelope")
 
 Orientation = tuple[float, bool]  # (rotation_degrees, mirrored)
+PositionKey = Callable[[tuple[float, float]], tuple[float, ...]]
 
 
-def _priority_key(priority: str) -> Callable[[tuple[float, float]], tuple[float, float]]:
-    """The sort key that ranks candidate positions (dx, dy) for `priority`
-    (see `PRIORITIES`): smaller keys are better."""
-    if priority == "left":
+def _position_key(
+    priority: str, oriented_bbox: tuple[float, float, float, float], state: _SheetState
+) -> PositionKey:
+    """The sort key that ranks candidate positions (dx, dy) for one
+    orientation (whose untranslated bounding box is `oriented_bbox`) on the
+    sheet `state` describes, for `priority` (see `PRIORITIES`). Smaller keys
+    are better, and keys from different orientations are comparable."""
+    ominx, ominy, omaxx, omaxy = oriented_bbox
+    if priority == "origin":
         return lambda c: (c[0], c[1])
+    if priority == "left":
+        return lambda c: (c[0] + ominx, c[1] + ominy)
     if priority == "bottom":
-        return lambda c: (c[1], c[0])
+        return lambda c: (c[1] + ominy, c[0] + ominx)
+    if priority == "envelope":
+        used_x, used_y = state.extent
+
+        def envelope_key(c: tuple[float, float]) -> tuple[float, ...]:
+            width = max(used_x, c[0] + omaxx)
+            height = max(used_y, c[1] + omaxy)
+            return (round(width * height, 9), c[0] + ominx, c[1] + ominy)
+
+        return envelope_key
     raise ValueError(f"Unknown placement priority {priority!r}; expected one of {PRIORITIES}.")
 
 
@@ -112,21 +155,27 @@ class _SheetState:
     shapes: list[ShapelyPolygon] = field(default_factory=list)
     bboxes: list[tuple[float, float, float, float]] = field(default_factory=list)
     placed_area: float = 0.0
+    extent: tuple[float, float] = (0.0, 0.0)  # furthest x and y reached so far
 
     def add(self, polygon: list, area: float) -> None:
         """Record a newly placed part's final polygon."""
+        bbox = bounding_box(polygon)
         self.polygons.append(polygon)
         self.shapes.append(ShapelyPolygon(polygon))
-        self.bboxes.append(bounding_box(polygon))
+        self.bboxes.append(bbox)
         self.placed_area += area
+        self.extent = (max(self.extent[0], bbox[2]), max(self.extent[1], bbox[3]))
 
 
 def _overlaps_any(
-    polygon: list, bbox: tuple[float, float, float, float], state: _SheetState
+    polygon: list,
+    bbox: tuple[float, float, float, float],
+    state: _SheetState,
+    area_tolerance: float = OVERLAP_AREA_TOLERANCE,
 ) -> bool:
     """Whether `polygon` (with bounding box `bbox`) overlaps, by more than
-    `OVERLAP_AREA_TOLERANCE` of area, any part already placed on the sheet
-    `state` describes.
+    `area_tolerance` of area, any part already placed on the sheet `state`
+    describes.
 
     A placed part whose bounding box doesn't overlap `bbox` can't overlap
     `polygon` by any area at all, so it's skipped without building or
@@ -140,13 +189,21 @@ def _overlaps_any(
             continue
         if shp is None:
             shp = ShapelyPolygon(polygon)
-        if shp.intersection(placed_shape).area > OVERLAP_AREA_TOLERANCE:
+        if shp.intersection(placed_shape).area > area_tolerance:
             return True
     return False
 
 
+def _perimeter(polygon: list) -> float:
+    """The length of `polygon`'s outline."""
+    return sum(math.dist(polygon[i], polygon[(i + 1) % len(polygon)]) for i in range(len(polygon)))
+
+
 def _candidate_points(
-    bounds: tuple[float, float, float, float], oriented_polygon: list, placed_polygons: list[list]
+    bounds: tuple[float, float, float, float],
+    oriented_polygon: list,
+    placed_polygons: list[list],
+    nfp_scale: int = SCALE,
 ) -> list[tuple[float, float]]:
     """Bottom-left-fill candidate positions for `oriented_polygon`, not yet
     checked for overlap or sheet containment: the sheet's own 4 corners,
@@ -179,7 +236,7 @@ def _candidate_points(
 
     nfp_rings = []
     for placed in placed_polygons:
-        for nfp_polygon in no_fit_polygon(placed, oriented_polygon):
+        for nfp_polygon in no_fit_polygon(placed, oriented_polygon, nfp_scale):
             candidates.extend(nfp_polygon)
             ring = LinearRing(nfp_polygon)
             candidates.extend(_extract_points(ring.intersection(sheet_ring)))
@@ -194,13 +251,15 @@ def _best_position(
     bounds: tuple[float, float, float, float],
     oriented_polygon: list,
     state: _SheetState,
-    key: Callable[[tuple[float, float]], tuple[float, float]],
-    to_beat: tuple[float, float] | None,
-) -> tuple[float, float] | None:
+    priority: str,
+    to_beat: tuple[float, ...] | None,
+    precise_contact: bool = False,
+) -> tuple[tuple[float, float], tuple[float, ...]] | None:
     """The best valid position (dx, dy) for `oriented_polygon` on the sheet
     `state` describes -- inside the sheet, overlapping nothing already
-    placed -- ranked by `key` (see `_priority_key`), or None if there is
-    none, or none whose key is strictly smaller than `to_beat`.
+    placed -- ranked by `priority` (see `PRIORITIES`), together with its
+    rank key, or None if there is none, or none whose key is strictly
+    smaller than `to_beat`.
 
     Candidates are checked for overlap in rank order and the search stops
     at the first valid one, instead of validating every candidate and then
@@ -208,22 +267,43 @@ def _best_position(
     candidate), but most candidates never need the expensive overlap check.
     `to_beat` (the best key found so far in other orientations) stops the
     search early too, since a candidate that can't beat it is no use even
-    if valid."""
+    if valid.
+
+    With `precise_contact`, NFPs use the finer `PRECISE_SCALE` grid,
+    overlaps up to `CONTACT_DEPTH_TOLERANCE` deep are allowed, and
+    candidates just outside the sheet are snapped onto its edge (see
+    `CONTACT_DEPTH_TOLERANCE`)."""
     dx_lo, dy_lo, dx_hi, dy_hi = bounds
+    if precise_contact:
+        nfp_scale, bounds_tolerance = PRECISE_SCALE, CONTACT_DEPTH_TOLERANCE
+        area_tolerance = max(
+            OVERLAP_AREA_TOLERANCE, CONTACT_DEPTH_TOLERANCE * _perimeter(oriented_polygon)
+        )
+    else:
+        nfp_scale, bounds_tolerance = SCALE, BOUNDS_TOLERANCE
+        area_tolerance = OVERLAP_AREA_TOLERANCE
     in_bounds = [
         (dx, dy)
-        for dx, dy in _candidate_points(bounds, oriented_polygon, state.polygons)
-        if dx_lo - BOUNDS_TOLERANCE <= dx <= dx_hi + BOUNDS_TOLERANCE
-        and dy_lo - BOUNDS_TOLERANCE <= dy <= dy_hi + BOUNDS_TOLERANCE
+        for dx, dy in _candidate_points(bounds, oriented_polygon, state.polygons, nfp_scale)
+        if dx_lo - bounds_tolerance <= dx <= dx_hi + bounds_tolerance
+        and dy_lo - bounds_tolerance <= dy <= dy_hi + bounds_tolerance
     ]
-    in_bounds.sort(key=key)
-    ominx, ominy, omaxx, omaxy = bounding_box(oriented_polygon)
-    for dx, dy in in_bounds:
-        if to_beat is not None and not key((dx, dy)) < to_beat:
+    if precise_contact:
+        # snap onto the sheet's edge, so containment stays exact
+        in_bounds = [
+            (min(max(dx, dx_lo), dx_hi), min(max(dy, dy_lo), dy_hi)) for dx, dy in in_bounds
+        ]
+    oriented_bbox = bounding_box(oriented_polygon)
+    ominx, ominy, omaxx, omaxy = oriented_bbox
+    key = _position_key(priority, oriented_bbox, state)
+    ranked = sorted(((key(c), c) for c in in_bounds), key=lambda kc: kc[0])
+    for rank, (dx, dy) in ranked:
+        if to_beat is not None and not rank < to_beat:
             return None
         translated = [(x + dx, y + dy) for x, y in oriented_polygon]
-        if not _overlaps_any(translated, (ominx + dx, ominy + dy, omaxx + dx, omaxy + dy), state):
-            return (dx, dy)
+        translated_bbox = (ominx + dx, ominy + dy, omaxx + dx, omaxy + dy)
+        if not _overlaps_any(translated, translated_bbox, state, area_tolerance):
+            return (dx, dy), rank
     return None
 
 
@@ -231,13 +311,14 @@ def _pack_sequence(
     instances: list[Part],
     orientations: list[list[Orientation]],
     sheet: Sheet,
-    priority: str = "left",
+    priority: str = "origin",
     on_progress: Callable[[int, int, int], None] | None = None,
+    precise_contact: bool = False,
 ) -> NestResult:
     """Bottom-left-fill placement of `instances` in exactly the order given,
     each trying only its own list of `orientations` (parallel to
     `instances`), ranked by `priority` (see `PRIORITIES`). The shared core
-    behind `pack` (largest first, every orientation, "left") and
+    behind `pack` (largest first, every orientation, "origin") and
     `search.py`'s multi-start and annealing searches (other orders, fixed
     orientations, either priority).
 
@@ -245,8 +326,10 @@ def _pack_sequence(
     first, before a new one is opened, so leftover space on an earlier
     sheet gets a chance to be filled by a later, smaller part. Raises
     ValueError if a part fits on an empty sheet in none of its
-    orientations. See `pack` for complexity and `on_progress`."""
-    key = _priority_key(priority)
+    orientations. See `pack` for complexity and `on_progress`, and
+    `_best_position` for `precise_contact`."""
+    if priority not in PRIORITIES:
+        raise ValueError(f"Unknown placement priority {priority!r}; expected one of {PRIORITIES}.")
     total_instances = len(instances)
     placements: list[Placement] = []
     sheets: list[_SheetState] = [_SheetState()]
@@ -266,6 +349,7 @@ def _pack_sequence(
             state = sheets[sheet_index]
 
             best = None  # (dx, dy, rotation, mirrored, oriented_polygon)
+            best_rank: tuple[float, ...] | None = None
 
             # running (area already placed) per sheet, checked before doing
             # any NFP work -- reusing scrap means every part instance can
@@ -282,12 +366,12 @@ def _pack_sequence(
                     bounds = inner_fit_bounds(sheet, oriented)
                     if bounds is None:
                         continue
-                    to_beat: tuple[float, float] | None = (
-                        None if best is None else key((best[0], best[1]))
+                    found = _best_position(
+                        bounds, oriented, state, priority, best_rank, precise_contact
                     )
-                    position = _best_position(bounds, oriented, state, key, to_beat)
-                    if position is not None:
-                        best = (position[0], position[1], rotation, mirrored, oriented)
+                    if found is not None:
+                        (dx, dy), best_rank = found
+                        best = (dx, dy, rotation, mirrored, oriented)
 
             if best is not None:
                 dx, dy, rotation, mirrored, oriented = best
@@ -374,4 +458,4 @@ def pack(
         instances.extend([part] * part.quantity)
     instances.sort(key=lambda p: polygon_area(p.polygon), reverse=True)
     orientations = [list(_candidate_orientations(p, rotation_step_degrees)) for p in instances]
-    return _pack_sequence(instances, orientations, sheet, "left", on_progress)
+    return _pack_sequence(instances, orientations, sheet, "origin", on_progress)

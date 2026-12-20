@@ -133,3 +133,48 @@ def test_context_receives_progress_heartbeats():
         assert total == 6
         assert 0 <= placed <= 6
         assert isinstance(message, str) and "checking sheet" in message
+
+
+_TRIANGLE = [[0, 0], [1.3, 0], [0, 0.9]]
+
+
+def test_design_nest_search_adds_a_summary_and_reports_rising_progress():
+    ctx = _FakeContext()
+
+    async def run():
+        result = await design_nest(
+            sheet_width=3,
+            sheet_height=3,
+            parts=[{"name": "tri", "polygon": _TRIANGLE, "quantity": 6}],
+            rotation_step_degrees=45.0,
+            pair_triangles=True,
+            restarts=1,
+            anneal_iterations=2,
+            ctx=ctx,
+        )
+        await asyncio.sleep(0.05)  # let the last progress coroutines run
+        return result
+
+    result = asyncio.run(run())
+
+    assert result["search"]["runs"] == 4
+    assert ctx.calls
+    progress = [p for p, _total, _message in ctx.calls]
+    assert progress == sorted(progress)
+    assert all(total == 4 for _p, total, _message in ctx.calls)
+    assert all(message.startswith("search run") for _p, _total, message in ctx.calls)
+
+
+def test_get_nest_report_with_pairing_reports_original_part_names():
+    report = asyncio.run(
+        get_nest_report(
+            sheet_width=3,
+            sheet_height=3,
+            parts=[{"name": "tri", "polygon": _TRIANGLE, "quantity": 5}],
+            pair_triangles=True,
+        )
+    )
+
+    assert len(report["placements"]) == 5
+    assert {p["part_name"] for p in report["placements"]} == {"tri"}
+    assert report["search"]["strategy"]["pair_triangles"] in ("shortest", "longest", "middle")
