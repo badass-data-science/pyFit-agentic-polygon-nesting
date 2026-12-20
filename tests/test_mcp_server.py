@@ -178,3 +178,23 @@ def test_get_nest_report_with_pairing_reports_original_part_names():
     assert len(report["placements"]) == 5
     assert {p["part_name"] for p in report["placements"]} == {"tri"}
     assert report["search"]["strategy"]["pair_triangles"] in ("shortest", "longest", "middle")
+
+
+def test_tools_take_spacing_and_sheet_margin():
+    report = asyncio.run(
+        get_nest_report(
+            sheet_width=3.0,
+            sheet_height=2.0,
+            parts=_parts(2),
+            rotation_step_degrees=90,
+            spacing=0.2,
+            sheet_margin=0.1,
+        )
+    )
+    assert report["placements"][0]["position"] == pytest.approx([0.1, 0.1])
+    summary = asyncio.run(
+        design_nest(sheet_width=3.0, sheet_height=2.0, parts=_parts(6), spacing=0.2)
+    )
+    # with a 0.2 gap, two squares stacked need 2.2 of the sheet's height
+    # and three side by side 3.4 of its width: two to a sheet
+    assert summary["sheets_used"] == 3

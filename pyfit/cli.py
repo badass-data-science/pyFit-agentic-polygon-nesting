@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from typing import Callable
@@ -144,6 +145,28 @@ def _build_parser() -> argparse.ArgumentParser:
         "boundary plus every placed part's outline -- so a result can be "
         "sanity-checked without opening a DXF viewer.",
     )
+    clearance = parser.add_argument_group(
+        "clearance for the cutter",
+        "By default parts may touch each other and the sheet's edges. A laser, "
+        "router bit, or blade removes a strip of material as it cuts (its "
+        "kerf), so leave room for it. Both values are in the job's units.",
+    )
+    clearance.add_argument(
+        "--spacing",
+        metavar="GAP",
+        type=float,
+        default=0.0,
+        help="Keep at least this gap between any two parts' outlines, e.g. the "
+        "cutter's kerf, plus any extra clearance you want. Default 0.",
+    )
+    clearance.add_argument(
+        "--sheet-margin",
+        metavar="GAP",
+        type=float,
+        default=0.0,
+        help="Keep at least this gap between any part and the sheet's edges, "
+        "for rough or out-of-square stock edges, or clamps. Default 0.",
+    )
     search = parser.add_argument_group(
         "optional search",
         "By default pyFit makes one greedy bottom-left-fill pass. These options "
@@ -231,6 +254,10 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--anneal must be zero or more.")
     if args.time_limit is not None and args.time_limit <= 0:
         parser.error("--time-limit must be greater than zero.")
+    if not (math.isfinite(args.spacing) and args.spacing >= 0):
+        parser.error("--spacing must be zero or more.")
+    if not (math.isfinite(args.sheet_margin) and args.sheet_margin >= 0):
+        parser.error("--sheet-margin must be zero or more.")
 
     with open(args.job) as f:
         job = json.load(f)
@@ -250,6 +277,8 @@ def main(argv: list[str] | None = None) -> None:
             seed=args.seed,
             time_limit_seconds=args.time_limit,
             on_search_progress=on_search_progress,
+            spacing=args.spacing,
+            sheet_margin=args.sheet_margin,
         )
     except ValueError as e:
         print(str(e), file=sys.stderr)

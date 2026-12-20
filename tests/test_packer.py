@@ -189,26 +189,7 @@ _EQUILATERAL = [(0.0, 0.0), (_EDGE, 0.0), (_EDGE / 2, _EDGE * 3**0.5 / 2)]
 _ISOSCELES = [(0.0, 0.0), (_EDGE, 0.0), (_EDGE / 2, (_LEG**2 - (_EDGE / 2) ** 2) ** 0.5)]
 
 
-def test_default_packing_output_is_unchanged():
-    # Golden values recorded from pyFit before the search, pairing, and
-    # speed-up work (commit 6f5264e): pack() must keep producing exactly
-    # these placements, so results already published stay reproducible.
-    parts = [Part("iso", _ISOSCELES, 4), Part("equi", _EQUILATERAL, 4)]
-
-    result = pack(parts, Sheet(width=2.0, height=2.0), rotation_step_degrees=30)
-
-    assert result.sheets_used == 1
-    assert result.utilization_by_sheet[0] == pytest.approx(0.3046962796356756, abs=1e-12)
-    expected = [
-        ("equi", (0.0, 0.0), 0.0, False),
-        ("equi", (0.0, 0.356821904), 30.0, False),
-        ("equi", (0.0, 0.974856), 0.0, False),
-        ("equi", (0.0, 1.331677904), 30.0, False),
-        ("iso", (0.280072171, 0.813156213), 330.0, False),
-        ("iso", (0.288926328, 2.0), 180.0, True),
-        ("iso", (0.309016953, 1.510089069), 180.0, True),
-        ("iso", (0.309017066, 0.535233135), 300.0, False),
-    ]
+def _check_placements(result, expected):
     got = [(p.part_name, p.position, p.rotation_degrees, p.mirrored) for p in result.placements]
     assert len(got) == len(expected)
     for (name, position, rotation, mirrored), (e_name, e_position, e_rotation, e_mirrored) in zip(
@@ -216,6 +197,82 @@ def test_default_packing_output_is_unchanged():
     ):
         assert (name, rotation, mirrored) == (e_name, e_rotation, e_mirrored)
         assert position == pytest.approx(e_position, abs=1e-9)
+
+
+def test_default_packing_output_is_unchanged():
+    # Golden values for pack()'s default (the "left" priority, by each
+    # outline's leftmost vertex, with precise contact). If this fails, the change altered default behavior, and
+    # published results (sheet counts, utilizations, placement reports)
+    # need re-running.
+    parts = [Part("iso", _ISOSCELES, 4), Part("equi", _EQUILATERAL, 4)]
+
+    result = pack(parts, Sheet(width=2.0, height=2.0), rotation_step_degrees=30)
+
+    assert result.sheets_used == 1
+    assert result.utilization_by_sheet[0] == pytest.approx(0.3046962796356756, abs=1e-12)
+    _check_placements(
+        result,
+        [
+            ("equi", (0.0, 0.0), 0.0, False),
+            ("equi", (0.0, 0.356822091), 30.0, False),
+            ("equi", (0.0, 0.974856079), 0.0, False),
+            ("equi", (0.0, 1.33167817), 30.0, False),
+            ("iso", (0.280071927, 0.813156477), 330.0, False),
+            ("iso", (0.906960426, 2.0), 180.0, False),
+            ("iso", (0.309016995, 0.535233135), 300.0, False),
+            ("iso", (0.927050983, 1.510089214), 180.0, False),
+        ],
+    )
+    assert all(not str(c).startswith("-0.0") for p in result.placements for c in p.position)
+
+
+def test_origin_priority_without_precise_contact_reproduces_earlier_pyfit():
+    # Golden values recorded from pyFit before its default became the
+    # "left" priority with precise contact (commit 6f5264e): the "origin"
+    # priority on the coarse grid must still reproduce them exactly.
+    from pyfit.geometry import polygon_area
+    from pyfit.packer import _candidate_orientations, _pack_sequence
+
+    parts = [Part("iso", _ISOSCELES, 4), Part("equi", _EQUILATERAL, 4)]
+    instances = [part for part in parts for _ in range(part.quantity)]
+    instances.sort(key=lambda p: polygon_area(p.polygon), reverse=True)
+    orientations = [list(_candidate_orientations(p, 30)) for p in instances]
+
+    result = _pack_sequence(instances, orientations, Sheet(width=2.0, height=2.0), "origin")
+
+    assert result.utilization_by_sheet[0] == pytest.approx(0.3046962796356756, abs=1e-12)
+    _check_placements(
+        result,
+        [
+            ("equi", (0.0, 0.0), 0.0, False),
+            ("equi", (0.0, 0.356821904), 30.0, False),
+            ("equi", (0.0, 0.974856), 0.0, False),
+            ("equi", (0.0, 1.331677904), 30.0, False),
+            ("iso", (0.280072171, 0.813156213), 330.0, False),
+            ("iso", (0.288926328, 2.0), 180.0, True),
+            ("iso", (0.309016953, 1.510089069), 180.0, True),
+            ("iso", (0.309017066, 0.535233135), 300.0, False),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "quantity", "sheet"),
+    [(1.0, 1.0, 6, (3.0, 2.0)), (6.0, 4.0, 2, (6.0, 8.0)), (3.0, 4.0, 4, (6.0, 8.0))],
+)
+def test_rectangles_and_squares_still_tile_exactly(width, height, quantity, sheet):
+    # Each job tiles its sheet exactly with upright parts. Ranking positions
+    # by bounding-box corners instead of the outline's leftmost vertex fails
+    # all three: a tilted square or 3x4 rectangle has a bounding box reaching
+    # lower than any upright position (though the part itself doesn't), and
+    # breaking ties toward the narrower outline stands a 6x4 rectangle on end.
+    rectangle = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)]
+
+    result = pack([Part("r", rectangle, quantity)], Sheet(*sheet), 15)
+
+    assert result.sheets_used == 1
+    assert result.utilization_by_sheet == [pytest.approx(1.0)]
+    assert {p.rotation_degrees for p in result.placements} == {0.0}
 
 
 def test_precise_contact_lets_parts_with_irrational_coordinates_sit_flush():

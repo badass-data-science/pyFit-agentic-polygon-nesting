@@ -46,8 +46,7 @@ from .sheet import inner_fit_bounds, sheet_utilization
 OVERLAP_AREA_TOLERANCE = 1e-9
 BOUNDS_TOLERANCE = 1e-9
 
-# With `precise_contact` (used by the optional search in search.py, not by
-# `pack`), NFPs are computed on pyclipper's finer `PRECISE_SCALE` grid, and
+# With `precise_contact` (which `pack` and the search use), NFPs are computed on pyclipper's finer `PRECISE_SCALE` grid, and
 # two parts may overlap by a sliver no deeper, on average along the moving
 # part's outline, than this many grid steps. Without it, a part placed flush
 # against another at an NFP vertex is often rejected, because rounding the
@@ -94,52 +93,85 @@ def _candidate_orientations(
 # Placement priorities the bottom-left-fill core understands: how a part's
 # valid candidate positions are ranked, best first.
 #
-# - "origin" (what `pack` uses, and so pyFit's default): the smallest x of the
-#   part's own local origin, then the smallest y. Within one orientation this
-#   is the same as "left", but across orientations it compares wherever the
-#   local origin happens to sit inside each rotated outline, not the outlines
-#   themselves -- so it can prefer an orientation whose outline actually sits
-#   further right. Kept as the default so existing results don't change.
-# - "left": the smallest x of the placed outline's bounding box, then the
-#   smallest y.
-# - "bottom": the smallest y of the placed outline's bounding box, then the
-#   smallest x.
+# - "left" (what `pack` uses, and so pyFit's default): where the placed
+#   outline's leftmost vertex lands (the lowest of them, if several are
+#   equally far left): smallest x, then smallest y. That vertex is a point on
+#   the outline itself in every orientation, so different rotations compare
+#   fairly; ties go to the orientation tried first.
+# - "bottom": the same with x and y swapped: the outline's lowest vertex
+#   (the leftmost of them), smallest y, then smallest x.
 # - "envelope": the smallest envelope (the rectangle from the sheet's origin
 #   corner to the furthest extent of everything on the sheet, this part
 #   included), then as "left". Keeps the used region compact, leaving the
 #   rest of the sheet as one offcut.
+# - "origin": the smallest x of the part's own local origin, then the
+#   smallest y. Within one orientation this ranks positions the same way as
+#   "left", but across orientations it compares wherever the local origin
+#   happens to sit inside each rotated outline, not the outlines themselves,
+#   so it can prefer an orientation whose outline sits further right. It was
+#   pyFit's default before "left"; the search still tries it.
+#
+# (A bounding box's corner is not a fair reference instead: a tilted
+# rectangle's bounding box reaches lower than any upright position, though
+# the rectangle itself doesn't, so ranking by it favors tilted parts.)
+#
+# Coordinates in the keys are rounded to TIE_DECIMALS places, so that two
+# positions differing only by NFP rounding (a few 1e-9 with precise contact)
+# count as tied, and the orientation order decides, not the rounding noise.
 #
 # They produce noticeably different layouts from the same input, which is
 # why `search.py` tries several.
-PRIORITIES = ("origin", "left", "bottom", "envelope")
+PRIORITIES = ("left", "bottom", "envelope", "origin")
+DEFAULT_PRIORITY = "left"
+TIE_DECIMALS = 7
 
 Orientation = tuple[float, bool]  # (rotation_degrees, mirrored)
 PositionKey = Callable[[tuple[float, float]], tuple[float, ...]]
 
 
-def _position_key(
-    priority: str, oriented_bbox: tuple[float, float, float, float], state: _SheetState
-) -> PositionKey:
+def _extreme_vertex(oriented_polygon: list, axis: int) -> tuple[float, float]:
+    """The vertex of `oriented_polygon` with the smallest coordinate along
+    `axis` (0 for x, 1 for y), the smallest along the other axis breaking
+    ties (to within TIE_DECIMALS places): its leftmost-then-lowest vertex
+    for axis 0, its lowest-then-leftmost for axis 1."""
+    other = 1 - axis
+    low = min(float(v[axis]) for v in oriented_polygon)
+    tolerance = 0.5 * 10.0**-TIE_DECIMALS
+    vertex = min(
+        (v for v in oriented_polygon if float(v[axis]) <= low + tolerance),
+        key=lambda v: float(v[other]),
+    )
+    return float(vertex[0]), float(vertex[1])
+
+
+def _position_key(priority: str, oriented_polygon: list, state: _SheetState) -> PositionKey:
     """The sort key that ranks candidate positions (dx, dy) for one
-    orientation (whose untranslated bounding box is `oriented_bbox`) on the
-    sheet `state` describes, for `priority` (see `PRIORITIES`). Smaller keys
-    are better, and keys from different orientations are comparable."""
-    ominx, ominy, omaxx, omaxy = oriented_bbox
-    if priority == "origin":
-        return lambda c: (c[0], c[1])
+    orientation (the untranslated `oriented_polygon`) on the sheet `state`
+    describes, for `priority` (see `PRIORITIES`). Smaller keys are better,
+    and keys from different orientations are comparable."""
+    d = TIE_DECIMALS
+    lx, ly = _extreme_vertex(oriented_polygon, 0)
+
+    def left_key(c: tuple[float, float]) -> tuple[float, ...]:
+        return (round(c[0] + lx, d), round(c[1] + ly, d))
+
     if priority == "left":
-        return lambda c: (c[0] + ominx, c[1] + ominy)
+        return left_key
     if priority == "bottom":
-        return lambda c: (c[1] + ominy, c[0] + ominx)
+        bx, by = _extreme_vertex(oriented_polygon, 1)
+        return lambda c: (round(c[1] + by, d), round(c[0] + bx, d))
     if priority == "envelope":
+        _, _, omaxx, omaxy = bounding_box(oriented_polygon)
         used_x, used_y = state.extent
 
         def envelope_key(c: tuple[float, float]) -> tuple[float, ...]:
             width = max(used_x, c[0] + omaxx)
             height = max(used_y, c[1] + omaxy)
-            return (round(width * height, 9), c[0] + ominx, c[1] + ominy)
+            return (round(width * height, 9), *left_key(c))
 
         return envelope_key
+    if priority == "origin":
+        return lambda c: (c[0], c[1])
     raise ValueError(f"Unknown placement priority {priority!r}; expected one of {PRIORITIES}.")
 
 
@@ -295,7 +327,7 @@ def _best_position(
         ]
     oriented_bbox = bounding_box(oriented_polygon)
     ominx, ominy, omaxx, omaxy = oriented_bbox
-    key = _position_key(priority, oriented_bbox, state)
+    key = _position_key(priority, oriented_polygon, state)
     ranked = sorted(((key(c), c) for c in in_bounds), key=lambda kc: kc[0])
     for rank, (dx, dy) in ranked:
         if to_beat is not None and not rank < to_beat:
@@ -375,6 +407,7 @@ def _pack_sequence(
 
             if best is not None:
                 dx, dy, rotation, mirrored, oriented = best
+                dx, dy = dx + 0.0, dy + 0.0  # report 0.0, never -0.0
                 final_polygon = [(x + dx, y + dy) for x, y in oriented]
                 placements.append(
                     Placement(
@@ -419,7 +452,8 @@ def pack(
     """Bottom-left-fill packing of `parts` onto (possibly several) `sheet`-sized
     sheets, with NFP-based collision avoidance: largest part first, each
     trying every rotation step (and its mirror image, where allowed) and
-    taking the valid position furthest left, then furthest down.
+    taking the valid position whose outline's leftmost vertex lies furthest
+    left, then lowest (see `PRIORITIES`).
 
     A heuristic, not a globally optimal solver (irregular 2D bin-packing is
     NP-hard): one deterministic, greedy pass with no lookahead. See
@@ -458,4 +492,6 @@ def pack(
         instances.extend([part] * part.quantity)
     instances.sort(key=lambda p: polygon_area(p.polygon), reverse=True)
     orientations = [list(_candidate_orientations(p, rotation_step_degrees)) for p in instances]
-    return _pack_sequence(instances, orientations, sheet, "origin", on_progress)
+    return _pack_sequence(
+        instances, orientations, sheet, DEFAULT_PRIORITY, on_progress, precise_contact=True
+    )

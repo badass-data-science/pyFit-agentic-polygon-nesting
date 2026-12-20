@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from typing import Callable
 
+from .clearance import check_clearance, restore, with_clearance
 from .geometry import NestResult, Part, Sheet
 from .io_dxf import import_polygons_from_dxf, write_sheet_dxf
 from .packer import pack
@@ -90,6 +91,8 @@ def run_nest(
     seed: int = 0,
     time_limit_seconds: float | None = None,
     on_search_progress: SearchProgress | None = None,
+    spacing: float = 0.0,
+    sheet_margin: float = 0.0,
 ) -> tuple[Sheet, NestResult]:
     """Parse a job spec dict ({"sheet": {"width", "height"}, "parts": [...]})
     and pack it. Returns the parsed Sheet alongside the NestResult so
@@ -107,7 +110,13 @@ def run_nest(
     search instead (`search.search`; see there, and `search_requested`),
     with seed and time_limit_seconds; its heartbeat goes to
     on_search_progress instead of on_progress. The result's `search` field
-    then summarizes the search."""
+    then summarizes the search.
+
+    spacing (the smallest gap between parts) and sheet_margin (the smallest
+    gap between a part and the sheet's edge) leave room for the cutter's
+    kerf (see `clearance.py`). Both default to 0, which packs outlines
+    flush, exactly as before. The result always holds the parts' true
+    outlines."""
     if not (0 < rotation_step_degrees < 360):
         raise ValueError(
             "rotation_step_degrees (CLI: -R/--rotation-step) must be greater than zero and less than 360."
@@ -118,9 +127,15 @@ def run_nest(
         raise ValueError("anneal_iterations (CLI: --anneal) must be zero or more.")
     if time_limit_seconds is not None and time_limit_seconds <= 0:
         raise ValueError("time_limit_seconds (CLI: --time-limit) must be greater than zero.")
+    check_clearance(spacing, sheet_margin)
 
-    sheet = Sheet(width=float(job["sheet"]["width"]), height=float(job["sheet"]["height"]))
-    parts = [load_part(spec) for spec in job["parts"]]
+    real_sheet = Sheet(width=float(job["sheet"]["width"]), height=float(job["sheet"]["height"]))
+    true_parts = [load_part(spec) for spec in job["parts"]]
+    clearance = spacing > 0 or sheet_margin > 0
+    if clearance:
+        parts, sheet, shift = with_clearance(true_parts, real_sheet, spacing, sheet_margin)
+    else:
+        parts, sheet = true_parts, real_sheet
     if search_requested(pair_triangles, restarts, anneal_iterations):
         result = search(
             parts,
@@ -137,7 +152,9 @@ def run_nest(
         result = pack(
             parts, sheet, rotation_step_degrees=rotation_step_degrees, on_progress=on_progress
         )
-    return sheet, result
+    if clearance:
+        result = restore(result, true_parts, real_sheet, shift)
+    return real_sheet, result
 
 
 def nest_result_report(result: NestResult) -> dict:

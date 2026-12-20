@@ -75,7 +75,14 @@ Reach for `pyfit` whenever the user wants to:
    denser but slower search — default 15 degrees, must be greater than 0 and
    less than 360).
 
-4. If the layout looks wasteful, search for a tighter one (all optional,
+4. Before cutting, leave room for the cutter: a laser, router bit, or blade
+   removes a strip of material (its kerf) as it cuts, and by default parts
+   may touch. `--spacing GAP` keeps at least that gap between parts (use
+   the kerf plus any extra clearance), and `--sheet-margin GAP` keeps parts
+   that far from the sheet's edges; both in the job's units, default 0.
+   The output still shows the true outlines.
+
+5. If the layout looks wasteful, search for a tighter one (all optional,
    combine freely; a search adds a `"search"` object to the report, with
    a `score` where lower is better: sheets used, plus a fraction for how
    full and how compact the last sheet is):
@@ -104,5 +111,5 @@ extra: `pip install "pyfit-agentic-polygon-nesting[mcp]"`) exposing
 `design_nest`, `preview_nest`, `get_nest_report`, and `export_nest` tools
 over the same job-spec schema described above (with the search options as
 `pair_triangles`, `restarts`, `anneal_iterations`, `seed`, and
-`time_limit_seconds`). See this project's README
+`time_limit_seconds`, and the clearances as `spacing` and `sheet_margin`). See this project's README
 for how to point an MCP-capable client at it.
