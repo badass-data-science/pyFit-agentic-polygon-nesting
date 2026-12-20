@@ -132,7 +132,7 @@ class Strategy:
 
 # What default pyFit does (`packer.pack`), always the first strategy tried,
 # so a search can never return a worse layout than plain pyFit would.
-BASELINE = Strategy(None, None, "origin", "area", precise_contact=False)
+BASELINE = Strategy(None, None, "left", "area")
 
 # What a paired search with no restarts runs: the longest strips that fit,
 # placed by the "envelope" priority, once for each pairing rule and each of

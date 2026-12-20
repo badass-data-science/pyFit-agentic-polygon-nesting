@@ -21,18 +21,25 @@ by date instead.
   hand layout of 21 frequency-2 dome panels on one 2x2 sheet, which plain
   pyFit spreads over two, is now found in about a second; a whole
   frequency-2 dome's panels drop from 5 sheets to 4.
-- Placement priorities `left`, `bottom`, and `envelope`, which rank
-  positions by the placed outline's bounding box, and a precise-contact
-  mode (NFPs on a 10^9 grid, overlaps up to 4e-9 deep allowed) that lets
-  parts with irrational coordinates sit flush. Both are used by the
-  search only.
+- Placement priorities `bottom` and `envelope` for the search.
 
 ### Changed
+
+- **Default output changes.** Positions are ranked by where each part's
+  leftmost vertex lands (the lowest such vertex), instead of its local
+  origin, so every rotation is compared fairly; and no-fit polygons are
+  computed on a 10^9 grid with overlaps up to 4e-9 deep allowed ("precise
+  contact"), so parts with irrational coordinates, such as pyLair's
+  triangles, can sit flush. Across eight test jobs (mostly pyLair dome
+  panels), sheets used fell from 103 to 100; one job used one more.
+  Results made before this change won't match exactly; the old rule
+  remains available to the search as `origin`.
+- Reported positions are `0.0`, never `-0.0`.
 
 - Bottom-left-fill is 2.4 to 3 times faster: candidate positions are
   checked for overlap in rank order, stopping at the first valid one, and
   placed parts that can't touch a candidate are skipped by a
-  bounding-box test. Output is byte-identical to before.
+  bounding-box test. This change alone left output byte-identical.
 
 ### Fixed
 

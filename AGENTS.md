@@ -115,19 +115,30 @@ hand-matching the surrounding style.
 | `openclaw.config.snippet.jsonc` | A fragment for `~/.openclaw/openclaw.json` registering the skill above. |
 | `graphify-out/graph.html`, `graphify-out/GRAPH_REPORT.md`, `graphify-out/graph.json` | Tracked graphify knowledge-graph snapshot (see "Knowledge graph (graphify)" below). The rest of `graphify-out/` is gitignored. |
 
-## Default output must not change
+## Changing default output is a deliberate decision
 
-`pack()` and every default CLI/MCP call must keep producing byte-identical
-results: published material that quotes pyFit's sheet counts,
-utilizations, and placement reports depends on them.
+Published material quotes pyFit's sheet counts, utilizations, and
+placement reports. So a change
+to `pack()`'s output is a decision for the project owner, made knowing
+that every published example needs re-running, never a side effect.
 `tests/test_packer.py::test_default_packing_output_is_unchanged` holds
-golden placements from before the search work; if it fails, the change
-altered default behavior. That's why the improvements below that would
-change results (bounding-box placement priorities, precise contact) are
-used only by the opt-in search, and why plain `pack` keeps the "origin"
-priority and the 10^6 NFP grid. Making them the default is a deliberate
-decision for the project owner, and one that means re-running every
-published example.
+golden placements for the current default; if it fails, the change
+altered default behavior.
+
+The default changed once, on 2026-12-20: from the "origin" priority on the
+10^6 NFP grid to the "left" priority (each outline's leftmost vertex) with
+precise contact. `test_origin_priority_without_precise_contact_reproduces_earlier_pyfit`
+keeps the earlier golden values, so the old behavior stays reachable
+through `_pack_sequence(..., "origin")`.
+
+**Rank by a point on the outline, never by a bounding-box corner.** A
+tilted part's bounding box reaches lower (or further left) than the part,
+so bounding-box ranking prefers tilted parts: four 3x4 rectangles on a 6x8
+sheet took two sheets that way, and breaking ties toward the narrower
+outline stood 6x4 rectangles on end. `test_rectangles_and_squares_still_tile_exactly`
+guards both. Keys are rounded to `TIE_DECIMALS` (7) places so NFP rounding
+noise can't decide ties; that only works with precise contact, since the
+10^6 grid's error (up to 5e-7) survives the rounding.
 
 ## The optional search (`pyfit/search.py`, `pyfit/pairing.py`)
 
@@ -150,10 +161,10 @@ published example.
   orientation each instead of ~48), which is what makes steps cheap.
   Re-packing a run's own order and orientations reproduces its layout
   exactly, so annealing starts where the multi-start left off.
-- **Precise contact** allows overlaps up to `CONTACT_DEPTH_TOLERANCE`
-  (4e-9 units) deep on average along the moving part's outline. Tests of
-  search results therefore check overlaps against 1e-7 of area, not the
-  1e-9 the plain packer's tests use.
+- **Precise contact** (on by default, for plain packing and the search)
+  allows overlaps up to `CONTACT_DEPTH_TOLERANCE` (4e-9 units) deep on
+  average along the moving part's outline. Tests that validate layouts of
+  irrational shapes therefore check overlaps against 1e-7 of area.
 
 ## A real gotcha worth knowing about (`pyfit/nfp.py`)
 
@@ -180,9 +191,8 @@ which integer test shapes never exercise:
 - Rounding the NFP to the 10^6 grid puts "flush" positions up to 5e-7
   inside the neighboring part, an overlap (~3e-8 of area) over the plain
   packer's 1e-9 tolerance, so flush placements of triangles get rejected.
-  The search's precise contact (`PRECISE_SCALE`, `CONTACT_DEPTH_TOLERANCE`)
-  addresses it; the default doesn't (see "Default output must not
-  change").
+  Precise contact (`PRECISE_SCALE`, `CONTACT_DEPTH_TOLERANCE`), the
+  default, addresses it.
 
 ## Progress reporting
 
@@ -269,7 +279,7 @@ generally, if this class of gap matters enough to keep fixing per-run.
 ## Known limitations
 
 See README.md's "Known limitations" section (candidate placement points aren't
-fully exhaustive, the default ranks positions by local origin, search cost,
+fully exhaustive, better placement isn't always fewer sheets, search cost,
 pairing handles triangles only, rectangular sheets only, scrap-reuse search
 cost on large many-sheet jobs) before assuming a gap is an oversight rather than a deliberate
 MVP scope cut.
