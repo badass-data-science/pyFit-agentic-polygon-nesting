@@ -24,7 +24,9 @@ from typing import cast
 
 import pyclipper
 from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
+from shapely.validation import make_valid
 
 from .geometry import Point, orient_ccw
 
@@ -35,18 +37,58 @@ from .geometry import Point, orient_ccw
 # coordinates up to roughly +-4.6e18 at this scale).
 SCALE = 10**6
 
+# A finer scale, used by the optional search (see packer.py's
+# `precise_contact`): rounding to SCALE leaves the NFP's vertices up to
+# half a millionth of a unit off, so a part placed flush against another
+# at an NFP vertex can overlap it by a sliver of area -- enough for the
+# packer's overlap check to reject the very positions that tile irrational
+# shapes such as triangles. At 10**9, coordinates up to a few million
+# units still sit far inside pyclipper's integer range.
+PRECISE_SCALE = 10**9
 
-def _to_int(polygon: list[Point]) -> list[tuple[int, int]]:
+
+def _to_int(polygon: list[Point], scale: int = SCALE) -> list[tuple[int, int]]:
     """`polygon`'s coordinates scaled and rounded to pyclipper's integer space."""
-    return [(round(x * SCALE), round(y * SCALE)) for x, y in polygon]
+    return [(round(x * scale), round(y * scale)) for x, y in polygon]
 
 
-def _from_int(polygon: list[tuple[int, int]]) -> list[Point]:
+def _from_int(polygon: list[tuple[int, int]], scale: int = SCALE) -> list[Point]:
     """The inverse of `_to_int`: pyclipper's integer coordinates back to floats."""
-    return [(x / SCALE, y / SCALE) for x, y in polygon]
+    return [(x / scale, y / scale) for x, y in polygon]
 
 
-def no_fit_polygon(stationary: list[Point], moving: list[Point]) -> list[list[Point]]:
+def _solid_pieces(contour: Polygon) -> list[Polygon]:
+    """`contour` as one or more valid solid polygons.
+
+    pyclipper's raw Minkowski contours aren't always valid polygons: two
+    convex inputs can produce a contour that touches or crosses itself
+    (seen for a parallelogram and a triangle from a frequency-2 geodesic
+    dome, whose raw sum includes a 10-vertex contour pinched at one
+    point). shapely's union refuses invalid input with a GEOS
+    `TopologyException`, so such a contour is first split into valid
+    pieces with `make_valid`, keeping every filled piece -- consistent with
+    treating every contour as solid (see `no_fit_polygon`). Valid contours
+    are returned unchanged, so this only affects inputs that used to
+    raise."""
+    if contour.is_valid:
+        return [contour]
+    pieces: list[Polygon] = []
+
+    def collect(geom: BaseGeometry) -> None:
+        if isinstance(geom, Polygon):
+            if not geom.is_empty:
+                pieces.append(geom)
+        elif hasattr(geom, "geoms"):
+            for sub_geom in geom.geoms:
+                collect(sub_geom)
+
+    collect(make_valid(contour))
+    return pieces
+
+
+def no_fit_polygon(
+    stationary: list[Point], moving: list[Point], scale: int = SCALE
+) -> list[list[Point]]:
     """The outer no-fit-polygon (NFP) of `moving` around a fixed `stationary`.
 
     The NFP is the set of reference-point positions where `moving`
@@ -87,13 +129,21 @@ def no_fit_polygon(stationary: list[Point], moving: list[Point]) -> list[list[Po
     triangular panels, and irregular-but-simple shapes generally) but would
     be wrong for a genuinely non-convex NFP with a real unreachable pocket --
     out of scope for this package.
+
+    Raw contours that aren't valid polygons (self-touching or
+    self-crossing) are repaired first; see `_solid_pieces`.
+
+    `scale` is the integer grid pyclipper works on: `SCALE` by default,
+    `PRECISE_SCALE` for the optional search's precise contact.
     """
     reflected_moving = [(-x, -y) for x, y in moving]
-    stationary_int = _to_int(orient_ccw(stationary))
-    reflected_int = _to_int(orient_ccw(reflected_moving))
+    stationary_int = _to_int(orient_ccw(stationary), scale)
+    reflected_int = _to_int(orient_ccw(reflected_moving), scale)
 
     raw_contours = pyclipper.MinkowskiSum(reflected_int, stationary_int, True)
-    solids = [Polygon(_from_int(poly)) for poly in raw_contours]
+    solids = [
+        piece for poly in raw_contours for piece in _solid_pieces(Polygon(_from_int(poly, scale)))
+    ]
     resolved = unary_union(solids)
 
     polygons = (

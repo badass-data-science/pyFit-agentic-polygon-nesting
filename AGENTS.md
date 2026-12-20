@@ -101,7 +101,9 @@ hand-matching the surrounding style.
 |---|---|
 | `pyfit/geometry.py` | `Part`/`Sheet`/`Placement`/`NestResult` data model, plus polygon transforms (rotate/mirror/translate about a local origin) and area/bounding-box helpers. |
 | `pyfit/nfp.py` | No-fit-polygon computation via `pyclipper`, with a Minkowski-sum union fix (see below). |
-| `pyfit/packer.py` | The bottom-left-fill placement heuristic, including trying every already-opened sheet in order before starting a new one, plus an optional `on_progress(placed, total, sheet_index)` callback (see "Progress reporting" below). `pack`'s docstring states its worst-case complexity explicitly (also summarized in README's "How it works") — update both if you change the candidate search's structure. |
+| `pyfit/packer.py` | The bottom-left-fill placement heuristic, including trying every already-opened sheet in order before starting a new one, plus an optional `on_progress(placed, total, sheet_index)` callback (see "Progress reporting" below). `pack()` is the default; `_pack_sequence()` is the shared core (part order, per-part orientations, placement priority, precise contact) that `search.py` also uses. `pack`'s docstring states its worst-case complexity explicitly (also summarized in README's "How it works") — update both if you change the candidate search's structure. |
+| `pyfit/pairing.py` | Triangle pairing: pairs and strips of a triangle as parallelogram compound parts (`pair_triangles`), and splitting placed compounds back into triangle placements (`unpair_placements`). |
+| `pyfit/search.py` | The optional search: `layout_score`, multi-start `strategies`, simulated annealing, and `search()` itself. |
 | `pyfit/sheet.py` | Sheet-boundary containment (`inner_fit_bounds`, exact bounding-box math, no NFP needed) and utilization reporting. |
 | `pyfit/io_dxf.py` | A minimal hand-written raw DXF reader/writer, no DXF library dependency. |
 | `pyfit/preview.py` | Renders a quick 2D preview PNG (`-P/--preview`) of a sheet's layout. |
@@ -112,6 +114,46 @@ hand-matching the surrounding style.
 | `skills/pyfit/SKILL.md` | OpenClaw skill (see "OpenClaw skill" below) teaching an OpenClaw agent when/how to invoke the `pyfit` CLI directly, no MCP setup required. |
 | `openclaw.config.snippet.jsonc` | A fragment for `~/.openclaw/openclaw.json` registering the skill above. |
 | `graphify-out/graph.html`, `graphify-out/GRAPH_REPORT.md`, `graphify-out/graph.json` | Tracked graphify knowledge-graph snapshot (see "Knowledge graph (graphify)" below). The rest of `graphify-out/` is gitignored. |
+
+## Default output must not change
+
+`pack()` and every default CLI/MCP call must keep producing byte-identical
+results: published material that quotes pyFit's sheet counts,
+utilizations, and placement reports depends on them.
+`tests/test_packer.py::test_default_packing_output_is_unchanged` holds
+golden placements from before the search work; if it fails, the change
+altered default behavior. That's why the improvements below that would
+change results (bounding-box placement priorities, precise contact) are
+used only by the opt-in search, and why plain `pack` keeps the "origin"
+priority and the 10^6 NFP grid. Making them the default is a deliberate
+decision for the project owner, and one that means re-running every
+published example.
+
+## The optional search (`pyfit/search.py`, `pyfit/pairing.py`)
+
+- **Score**: `layout_score` = sheets used + (last sheet's utilization +
+  its envelope's share of the sheet) / 2. Lower is better; sheet count
+  always dominates.
+- **Run 0 of a multi-start is `BASELINE`** (exactly `pack`), so a search
+  with restarts is never worse than plain pyFit. With pairing, the
+  `DEFAULT_PAIRED` runs follow, so 6+ restarts are never worse than the
+  quick paired search either. Keep both properties if you reorder
+  `strategies()`; tests check them.
+- **Pairing** only touches triangles (3 vertices, quantity >= 2). The
+  second triangle is a 180-degree rotation, never a mirror image, so
+  `allow_mirror=False` is respected. `unpair_placements` recomputes each
+  triangle's outline from its reported transform, so transforms and
+  outlines can't disagree; `tests/test_pairing.py` checks that the
+  triangles exactly cover their compound for rotated and mirrored
+  placements.
+- **Annealing** re-packs with every part's orientation fixed (one
+  orientation each instead of ~48), which is what makes steps cheap.
+  Re-packing a run's own order and orientations reproduces its layout
+  exactly, so annealing starts where the multi-start left off.
+- **Precise contact** allows overlaps up to `CONTACT_DEPTH_TOLERANCE`
+  (4e-9 units) deep on average along the moving part's outline. Tests of
+  search results therefore check overlaps against 1e-7 of area, not the
+  1e-9 the plain packer's tests use.
 
 ## A real gotcha worth knowing about (`pyfit/nfp.py`)
 
@@ -128,6 +170,19 @@ wrong for a genuinely non-convex shape with a real unreachable pocket.
 This bug passed a first hand-computable test case (two unit squares) cleanly —
 it only showed up on a size-mismatched second case. If you touch NFP logic, vary
 shape/size across multiple cases, not just one, before trusting the result.
+
+Two more NFP gotchas, both found with irrational (triangle) coordinates,
+which integer test shapes never exercise:
+
+- pyclipper can return a raw contour that touches itself even for two
+  convex inputs; shapely's union then raises `TopologyException`.
+  `_solid_pieces` splits invalid contours with `make_valid` first.
+- Rounding the NFP to the 10^6 grid puts "flush" positions up to 5e-7
+  inside the neighboring part, an overlap (~3e-8 of area) over the plain
+  packer's 1e-9 tolerance, so flush placements of triangles get rejected.
+  The search's precise contact (`PRECISE_SCALE`, `CONTACT_DEPTH_TOLERANCE`)
+  addresses it; the default doesn't (see "Default output must not
+  change").
 
 ## Progress reporting
 
@@ -214,8 +269,9 @@ generally, if this class of gap matters enough to keep fixing per-run.
 ## Known limitations
 
 See README.md's "Known limitations" section (candidate placement points aren't
-fully exhaustive, rectangular sheets only, scrap-reuse search cost on large
-many-sheet jobs) before assuming a gap is an oversight rather than a deliberate
+fully exhaustive, the default ranks positions by local origin, search cost,
+pairing handles triangles only, rectangular sheets only, scrap-reuse search
+cost on large many-sheet jobs) before assuming a gap is an oversight rather than a deliberate
 MVP scope cut.
 
 ## Naming note

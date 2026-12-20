@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project has not yet adopted semantic version releases; entries are grouped
 by date instead.
 
+## 2026-12-20
+
+### Added
+
+- An optional search for tighter layouts (`pyfit/search.py`,
+  `pyfit/pairing.py`), off by default: triangle pairing and strips
+  (`--pair-triangles`), multi-start (`--restarts N`), simulated annealing
+  (`--anneal N`), `--seed`, and `--time-limit`. The same options are on
+  `api.run_nest` and all four MCP tools (`pair_triangles`, `restarts`,
+  `anneal_iterations`, `seed`, `time_limit_seconds`). Layouts are compared
+  by a score (sheets used, then how full and how compact the last sheet
+  is), and a search adds a `"search"` summary to the report. A reader's
+  hand layout of 21 frequency-2 dome panels on one 2x2 sheet, which plain
+  pyFit spreads over two, is now found in about a second; a whole
+  frequency-2 dome's panels drop from 5 sheets to 4.
+- Placement priorities `left`, `bottom`, and `envelope`, which rank
+  positions by the placed outline's bounding box, and a precise-contact
+  mode (NFPs on a 10^9 grid, overlaps up to 4e-9 deep allowed) that lets
+  parts with irrational coordinates sit flush. Both are used by the
+  search only.
+
+### Changed
+
+- Bottom-left-fill is 2.4 to 3 times faster: candidate positions are
+  checked for overlap in rank order, stopping at the first valid one, and
+  placed parts that can't touch a candidate are skipped by a
+  bounding-box test. Output is byte-identical to before.
+
+### Fixed
+
+- `no_fit_polygon` no longer raises `TopologyException` when pyclipper
+  returns a self-touching contour (seen for a parallelogram and a
+  triangle); invalid contours are split into valid pieces before the
+  union.
+
 ## 2026-12-03
 
 ### Added

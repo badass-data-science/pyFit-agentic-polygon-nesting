@@ -35,6 +35,7 @@ from .geometry import NestResult, Part, Sheet
 from .io_dxf import import_polygons_from_dxf, write_sheet_dxf
 from .packer import pack
 from .preview import save_sheet_preview
+from .search import SearchProgress, search
 
 
 def load_part(spec: dict) -> Part:
@@ -70,40 +71,82 @@ def load_part(spec: dict) -> Part:
     )
 
 
+def search_requested(
+    pair_triangles: bool = False, restarts: int = 0, anneal_iterations: int = 0
+) -> bool:
+    """Whether these options ask for the optional search (see `run_nest`)
+    rather than a plain bottom-left-fill run."""
+    return bool(pair_triangles) or restarts > 0 or anneal_iterations > 0
+
+
 def run_nest(
     job: dict,
     rotation_step_degrees: float = 15.0,
     on_progress: Callable[[int, int, int], None] | None = None,
+    *,
+    pair_triangles: bool = False,
+    restarts: int = 0,
+    anneal_iterations: int = 0,
+    seed: int = 0,
+    time_limit_seconds: float | None = None,
+    on_search_progress: SearchProgress | None = None,
 ) -> tuple[Sheet, NestResult]:
     """Parse a job spec dict ({"sheet": {"width", "height"}, "parts": [...]})
-    and run the bottom-left-fill packer. Returns the parsed Sheet alongside
-    the NestResult so callers that go on to write files (see
-    write_nest_files) don't have to re-parse the job spec. Raises
-    ValueError on a malformed job/part spec or a rotation step outside
-    (0, 360).
+    and pack it. Returns the parsed Sheet alongside the NestResult so
+    callers that go on to write files (see write_nest_files) don't have to
+    re-parse the job spec. Raises ValueError on a malformed job/part spec
+    or an out-of-range option.
 
-    on_progress, if given, is forwarded to packer.pack (see there for its
-    signature and how often it fires) -- a heartbeat for a caller that
-    wants to show a large job is still working, not frozen."""
+    With the defaults, this is one plain bottom-left-fill run
+    (`packer.pack`), and on_progress, if given, is forwarded to it (see
+    there for its signature and how often it fires) -- a heartbeat for a
+    caller that wants to show a large job is still working, not frozen.
+
+    pair_triangles, restarts (extra multi-start runs), and
+    anneal_iterations (simulated-annealing steps) turn on the optional
+    search instead (`search.search`; see there, and `search_requested`),
+    with seed and time_limit_seconds; its heartbeat goes to
+    on_search_progress instead of on_progress. The result's `search` field
+    then summarizes the search."""
     if not (0 < rotation_step_degrees < 360):
         raise ValueError(
             "rotation_step_degrees (CLI: -R/--rotation-step) must be greater than zero and less than 360."
         )
+    if restarts < 0:
+        raise ValueError("restarts (CLI: --restarts) must be zero or more.")
+    if anneal_iterations < 0:
+        raise ValueError("anneal_iterations (CLI: --anneal) must be zero or more.")
+    if time_limit_seconds is not None and time_limit_seconds <= 0:
+        raise ValueError("time_limit_seconds (CLI: --time-limit) must be greater than zero.")
 
     sheet = Sheet(width=float(job["sheet"]["width"]), height=float(job["sheet"]["height"]))
     parts = [load_part(spec) for spec in job["parts"]]
-    result = pack(
-        parts, sheet, rotation_step_degrees=rotation_step_degrees, on_progress=on_progress
-    )
+    if search_requested(pair_triangles, restarts, anneal_iterations):
+        result = search(
+            parts,
+            sheet,
+            rotation_step_degrees=rotation_step_degrees,
+            pair=pair_triangles,
+            restarts=restarts,
+            anneal_iterations=anneal_iterations,
+            seed=seed,
+            time_limit_seconds=time_limit_seconds,
+            on_progress=on_search_progress,
+        )
+    else:
+        result = pack(
+            parts, sheet, rotation_step_degrees=rotation_step_degrees, on_progress=on_progress
+        )
     return sheet, result
 
 
 def nest_result_report(result: NestResult) -> dict:
     """The structured, file-free part of a nesting report: sheet count,
-    per-sheet utilization, and every part's final placement. Callers that
-    write files (the CLI, export_nest) add their own "files_written" key
-    on top of this."""
-    return {
+    per-sheet utilization, and every part's final placement, plus a
+    "search" summary when the optional search produced the result (see
+    `search.search`). Callers that write files (the CLI, export_nest) add
+    their own "files_written" key on top of this."""
+    report = {
         "sheets_used": result.sheets_used,
         "utilization_by_sheet": result.utilization_by_sheet,
         "placements": [
@@ -117,6 +160,9 @@ def nest_result_report(result: NestResult) -> dict:
             for p in result.placements
         ],
     }
+    if result.search is not None:
+        report["search"] = result.search
+    return report
 
 
 def write_nest_files(

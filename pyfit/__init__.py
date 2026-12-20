@@ -21,9 +21,11 @@
 """pyFit: a general-purpose 2D irregular-polygon nesting (bin-packing) tool.
 
 Arranges a set of 2D shapes onto rectangular sheet stock with minimal
-wasted material, via a no-fit-polygon bottom-left-fill heuristic. See
-`pyfit.api.run_nest` for the main programmatic entry point, or the `pyfit`
-console script for command-line use.
+wasted material, via a no-fit-polygon bottom-left-fill heuristic, with an
+optional search on top (triangle pairing, multi-start, simulated
+annealing; see `pyfit.search`). See `pyfit.api.run_nest` for the main
+programmatic entry point, or the `pyfit` console script for command-line
+use.
 """
 
 from importlib.metadata import PackageNotFoundError, version
@@ -31,6 +33,7 @@ from importlib.metadata import PackageNotFoundError, version
 from .api import load_part, nest_result_report, run_nest, write_nest_files
 from .geometry import NestResult, Part, Placement, Sheet
 from .packer import pack
+from .search import layout_score, search
 
 try:
     __version__ = version("pyfit-agentic-polygon-nesting")
@@ -43,9 +46,11 @@ __all__ = [
     "Part",
     "Placement",
     "Sheet",
+    "layout_score",
     "load_part",
     "nest_result_report",
     "pack",
     "run_nest",
+    "search",
     "write_nest_files",
 ]

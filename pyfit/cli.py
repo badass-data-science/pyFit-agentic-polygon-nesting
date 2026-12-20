@@ -27,7 +27,7 @@ import sys
 import time
 from typing import Callable
 
-from .api import nest_result_report, run_nest, write_nest_files
+from .api import nest_result_report, run_nest, search_requested, write_nest_files
 
 # Minimum time between progress heartbeats printed to stderr -- packer.pack
 # can call on_progress far more often than this on a large or scrap-reuse-
@@ -67,6 +67,29 @@ def _make_progress_printer() -> Callable[[int, int, int], None]:
         state["last_printed"] = now
         print(
             f"pyfit: placed {placed}/{total} parts (checking sheet {sheet_index + 1})...",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    return _on_progress
+
+
+def _make_search_progress_printer() -> Callable[[int, int, int, int, float | None], None]:
+    """A search.search on_progress callback that prints a throttled
+    heartbeat to stderr (see PROGRESS_MIN_INTERVAL_SECONDS): which run the
+    search is on, how far that run has got, and the best score so far."""
+    state = {"last_printed": 0.0}
+
+    def _on_progress(
+        run: int, runs_planned: int, placed: int, total: int, best: float | None
+    ) -> None:
+        now = time.monotonic()
+        if now - state["last_printed"] < PROGRESS_MIN_INTERVAL_SECONDS:
+            return
+        state["last_printed"] = now
+        best_text = "" if best is None else f", best score so far {best:.4f}"
+        print(
+            f"pyfit: search run {run + 1}/{runs_planned} (placed {placed}/{total} parts){best_text}...",
             file=sys.stderr,
             flush=True,
         )
@@ -121,6 +144,60 @@ def _build_parser() -> argparse.ArgumentParser:
         "boundary plus every placed part's outline -- so a result can be "
         "sanity-checked without opening a DXF viewer.",
     )
+    search = parser.add_argument_group(
+        "optional search",
+        "By default pyFit makes one greedy bottom-left-fill pass. These options "
+        "search for a better layout instead, keeping the best by its score: "
+        "sheets used, then how little is left on the last sheet, then how "
+        'compactly the last sheet is filled (reported under "search" in the '
+        "JSON output). The first run of a search with --restarts is always "
+        "plain pyFit, so the result is never worse than the default.",
+    )
+    search.add_argument(
+        "--pair-triangles",
+        action="store_true",
+        help="Nest triangle parts two at a time, as parallelograms (or strips "
+        "of several), each split back into its triangles in the output. "
+        "Strips of triangles pack far more tightly than triangles placed one "
+        "by one. Mirror images are never introduced, so this is safe with "
+        "allow_mirror false.",
+    )
+    search.add_argument(
+        "--restarts",
+        metavar="N",
+        type=int,
+        default=0,
+        help="Pack N more times beyond the first, varying pairing, placement "
+        "rule, part order, and the first part's starting rotation, and keep "
+        "the best. Each restart costs about as much as a plain run. Default 0.",
+    )
+    search.add_argument(
+        "--anneal",
+        metavar="N",
+        type=int,
+        default=0,
+        help="After the restarts, refine the best layout with N steps of "
+        "simulated annealing (small random changes to part order and "
+        "rotations, kept when they help). Each step is a re-pack with every "
+        "part's rotation fixed, much cheaper than a restart. Default 0.",
+    )
+    search.add_argument(
+        "--seed",
+        metavar="N",
+        type=int,
+        default=0,
+        help="Seed for the search's random choices: the same job, options, and "
+        "seed give the same layout (unless --time-limit cuts the search "
+        "short). Default 0.",
+    )
+    search.add_argument(
+        "--time-limit",
+        metavar="SECONDS",
+        type=float,
+        default=None,
+        help="Stop starting new search runs after this many seconds; the run "
+        "under way finishes, and the best layout so far is used.",
+    )
     parser.add_argument(
         "-q",
         "--quiet",
@@ -148,15 +225,31 @@ def main(argv: list[str] | None = None) -> None:
 
     if not (0 < args.rotation_step < 360):
         parser.error("-R/--rotation-step must be greater than zero and less than 360.")
+    if args.restarts < 0:
+        parser.error("--restarts must be zero or more.")
+    if args.anneal < 0:
+        parser.error("--anneal must be zero or more.")
+    if args.time_limit is not None and args.time_limit <= 0:
+        parser.error("--time-limit must be greater than zero.")
 
     with open(args.job) as f:
         job = json.load(f)
 
-    on_progress = None if args.quiet else _make_progress_printer()
+    searching = search_requested(args.pair_triangles, args.restarts, args.anneal)
+    on_progress = None if args.quiet or searching else _make_progress_printer()
+    on_search_progress = None if args.quiet or not searching else _make_search_progress_printer()
 
     try:
         sheet, result = run_nest(
-            job, rotation_step_degrees=args.rotation_step, on_progress=on_progress
+            job,
+            rotation_step_degrees=args.rotation_step,
+            on_progress=on_progress,
+            pair_triangles=args.pair_triangles,
+            restarts=args.restarts,
+            anneal_iterations=args.anneal,
+            seed=args.seed,
+            time_limit_seconds=args.time_limit,
+            on_search_progress=on_search_progress,
         )
     except ValueError as e:
         print(str(e), file=sys.stderr)

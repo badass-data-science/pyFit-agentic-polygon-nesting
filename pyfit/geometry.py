@@ -19,6 +19,8 @@
 #    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 #    THE SOFTWARE.
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -69,11 +71,16 @@ class Placement:
 
 @dataclass
 class NestResult:
-    """The outcome of a `packer.pack` run: sheet count, placements, utilization."""
+    """The outcome of a `packer.pack` run: sheet count, placements, utilization.
+
+    `search` is None for a plain `pack` run; `search.search` fills it in
+    with a summary of the search that found this layout (its score, how
+    many runs it made, the winning strategy, each sheet's envelope)."""
 
     sheets_used: int
     placements: list[Placement] = field(default_factory=list)
     utilization_by_sheet: list[float] = field(default_factory=list)
+    search: dict | None = None
 
 
 def polygon_area(polygon: list[Point]) -> float:

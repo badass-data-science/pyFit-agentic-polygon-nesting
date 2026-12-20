@@ -179,3 +179,94 @@ def test_on_progress_reports_a_higher_sheet_index_when_earlier_sheets_are_full()
 
     assert 0 in sheet_indices_seen
     assert max(sheet_indices_seen) >= 1
+
+
+# pyLair's frequency-2 icosahedron panels (radius 1), with irrational
+# coordinates -- see tests/test_pairing.py
+_EDGE = (5**0.5 - 1) / 2
+_LEG = 0.546533058
+_EQUILATERAL = [(0.0, 0.0), (_EDGE, 0.0), (_EDGE / 2, _EDGE * 3**0.5 / 2)]
+_ISOSCELES = [(0.0, 0.0), (_EDGE, 0.0), (_EDGE / 2, (_LEG**2 - (_EDGE / 2) ** 2) ** 0.5)]
+
+
+def test_default_packing_output_is_unchanged():
+    # Golden values recorded from pyFit before the search, pairing, and
+    # speed-up work (commit 6f5264e): pack() must keep producing exactly
+    # these placements, so results already published stay reproducible.
+    parts = [Part("iso", _ISOSCELES, 4), Part("equi", _EQUILATERAL, 4)]
+
+    result = pack(parts, Sheet(width=2.0, height=2.0), rotation_step_degrees=30)
+
+    assert result.sheets_used == 1
+    assert result.utilization_by_sheet[0] == pytest.approx(0.3046962796356756, abs=1e-12)
+    expected = [
+        ("equi", (0.0, 0.0), 0.0, False),
+        ("equi", (0.0, 0.356821904), 30.0, False),
+        ("equi", (0.0, 0.974856), 0.0, False),
+        ("equi", (0.0, 1.331677904), 30.0, False),
+        ("iso", (0.280072171, 0.813156213), 330.0, False),
+        ("iso", (0.288926328, 2.0), 180.0, True),
+        ("iso", (0.309016953, 1.510089069), 180.0, True),
+        ("iso", (0.309017066, 0.535233135), 300.0, False),
+    ]
+    got = [(p.part_name, p.position, p.rotation_degrees, p.mirrored) for p in result.placements]
+    assert len(got) == len(expected)
+    for (name, position, rotation, mirrored), (e_name, e_position, e_rotation, e_mirrored) in zip(
+        got, expected
+    ):
+        assert (name, rotation, mirrored) == (e_name, e_rotation, e_mirrored)
+        assert position == pytest.approx(e_position, abs=1e-9)
+
+
+def test_precise_contact_lets_parts_with_irrational_coordinates_sit_flush():
+    # Two copies of a parallelogram made of two equilateral panels, stood
+    # on end: the second can only sit flush on top of the first if a
+    # sliver of overlap from rounding the no-fit polygon is tolerated.
+    # Plain packing rejects that position (and puts the second copy
+    # elsewhere); precise contact accepts it.
+    from pyfit.packer import _pack_sequence
+    from pyfit.pairing import pair_triangles
+
+    sheet = Sheet(width=2.0, height=2.0)
+    parts, _ = pair_triangles([Part("e", _EQUILATERAL, 4)], "shortest", "pairs", sheet)
+    instances = [parts[0], parts[0]]
+    orientations = [[(90.0, False)], [(90.0, False)]]
+
+    plain = _pack_sequence(instances, orientations, sheet, "left")
+    precise = _pack_sequence(instances, orientations, sheet, "left", precise_contact=True)
+
+    first, second = precise.placements
+    assert first.position[0] == pytest.approx(second.position[0])
+    assert second.position[1] - first.position[1] == pytest.approx(_EDGE)
+    assert plain.placements[1].position[1] - plain.placements[0].position[1] != pytest.approx(_EDGE)
+    _assert_no_overlaps_per_sheet_within(precise, 1e-7)
+
+
+def _assert_no_overlaps_per_sheet_within(result, tolerance):
+    by_sheet = sorted(result.placements, key=lambda p: p.sheet_index)
+    for _, group in groupby(by_sheet, key=lambda p: p.sheet_index):
+        for a, b in combinations([Polygon(p.polygon) for p in group], 2):
+            assert a.intersection(b).area < tolerance
+
+
+@pytest.mark.parametrize("priority", ["left", "bottom", "envelope"])
+def test_bounding_box_priorities_put_the_first_part_in_the_corner(priority):
+    # whatever the part's local origin, a lone part ends up touching the
+    # sheet's corner under every bounding-box priority
+    from pyfit.packer import _pack_sequence
+
+    offset_triangle = [(5.0, 5.0), (6.0, 5.0), (5.0, 7.0)]
+    part = Part("t", offset_triangle, 1)
+    result = _pack_sequence([part], [[(0.0, False), (90.0, False)]], Sheet(3.0, 3.0), priority)
+
+    xs = [x for x, _ in result.placements[0].polygon]
+    ys = [y for _, y in result.placements[0].polygon]
+    assert min(xs) == pytest.approx(0.0, abs=1e-9)
+    assert min(ys) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_an_unknown_priority_is_refused():
+    from pyfit.packer import _pack_sequence
+
+    with pytest.raises(ValueError, match="priority"):
+        _pack_sequence([], [], Sheet(1.0, 1.0), "diagonal")

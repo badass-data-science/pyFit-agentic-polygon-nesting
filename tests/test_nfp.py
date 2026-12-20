@@ -55,3 +55,35 @@ def test_nfp_of_a_small_shape_around_a_large_one_is_scaled_accordingly():
     assert max(xs) == pytest.approx(2.0)
     assert min(ys) == pytest.approx(-0.5)
     assert max(ys) == pytest.approx(2.0)
+
+
+def test_nfp_survives_a_self_touching_raw_contour_and_matches_the_convex_hull():
+    # pyclipper's raw Minkowski sum of this parallelogram (two pyLair
+    # frequency-2 equilateral panels paired up) and this isosceles panel
+    # includes a 10-vertex contour pinched at one point, which shapely's
+    # union refuses as invalid ("TopologyException: side location
+    # conflict"). The repaired NFP is checked against an independent
+    # ground truth: for two convex shapes the NFP is the convex hull of
+    # every pairwise difference a - b of their vertices.
+    from shapely.geometry import MultiPoint, Polygon
+
+    parallelogram = [
+        (0.5352331346596351, 1.2838728981065932),
+        (5.551115123125783e-17, 0.9748559037316459),
+        (0.0, 0.356821914981751),
+        (0.5352331346596348, 0.6658389093566985),
+    ]
+    triangle = [
+        (0.0, 0.0),
+        (0.4733115120847368, 0.27326652891267167),
+        (0.4255632758510498, -0.34292022620843376),
+    ]
+
+    result = no_fit_polygon(parallelogram, triangle)
+
+    assert len(result) == 1
+    expected = MultiPoint(
+        [(ax - bx, ay - by) for ax, ay in parallelogram for bx, by in triangle]
+    ).convex_hull
+    got = Polygon(result[0])
+    assert got.symmetric_difference(expected).area < 1e-5
