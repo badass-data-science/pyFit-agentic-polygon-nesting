@@ -72,12 +72,10 @@ def load_part(spec: dict) -> Part:
     )
 
 
-def search_requested(
-    pair_triangles: bool = False, restarts: int = 0, anneal_iterations: int = 0
-) -> bool:
+def search_requested(pair: bool = False, restarts: int = 0, anneal_iterations: int = 0) -> bool:
     """Whether these options ask for the optional search (see `run_nest`)
     rather than a plain bottom-left-fill run."""
-    return bool(pair_triangles) or restarts > 0 or anneal_iterations > 0
+    return bool(pair) or restarts > 0 or anneal_iterations > 0
 
 
 def run_nest(
@@ -85,6 +83,7 @@ def run_nest(
     rotation_step_degrees: float = 15.0,
     on_progress: Callable[[int, int, int], None] | None = None,
     *,
+    pair: bool = False,
     pair_triangles: bool = False,
     restarts: int = 0,
     anneal_iterations: int = 0,
@@ -105,7 +104,9 @@ def run_nest(
     there for its signature and how often it fires) -- a heartbeat for a
     caller that wants to show a large job is still working, not frozen.
 
-    pair_triangles, restarts (extra multi-start runs), and
+    pair (pairing triangles, and other shapes where pairs pack more
+    densely; pair_triangles is an older name for the same option),
+    restarts (extra multi-start runs), and
     anneal_iterations (simulated-annealing steps) turn on the optional
     search instead (`search.search`; see there, and `search_requested`),
     with seed and time_limit_seconds; its heartbeat goes to
@@ -136,12 +137,13 @@ def run_nest(
         parts, sheet, shift = with_clearance(true_parts, real_sheet, spacing, sheet_margin)
     else:
         parts, sheet = true_parts, real_sheet
-    if search_requested(pair_triangles, restarts, anneal_iterations):
+    pair = pair or pair_triangles
+    if search_requested(pair, restarts, anneal_iterations):
         result = search(
             parts,
             sheet,
             rotation_step_degrees=rotation_step_degrees,
-            pair=pair_triangles,
+            pair=pair,
             restarts=restarts,
             anneal_iterations=anneal_iterations,
             seed=seed,

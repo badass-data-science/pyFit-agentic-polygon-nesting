@@ -42,7 +42,8 @@ mcp = FastMCP("pyfit")
 
 # Shared parameters across all four tools:
 #   sheet_width, sheet_height, parts, rotation_step_degrees, and the
-#   optional search's pair_triangles, restarts, anneal_iterations, seed,
+#   optional search's pair (pair_triangles is an older name for it),
+#   restarts, anneal_iterations, seed,
 #   time_limit_seconds (see api.run_nest and search.search; all off by
 #   default, which gives plain pyFit's one bottom-left-fill pass), and
 #   spacing and sheet_margin, the clearances left for the cutter between
@@ -78,7 +79,7 @@ def _job(sheet_width: float, sheet_height: float, parts: list[dict]) -> dict:
 
 
 def _options(
-    pair_triangles: bool,
+    pair: bool,
     restarts: int,
     anneal_iterations: int,
     seed: int,
@@ -87,7 +88,7 @@ def _options(
     sheet_margin: float,
 ) -> dict:
     return {
-        "pair_triangles": pair_triangles,
+        "pair": pair,
         "restarts": restarts,
         "anneal_iterations": anneal_iterations,
         "seed": seed,
@@ -118,9 +119,7 @@ async def _run_nest(
         progress = run + (placed / total if total else 0.0)
         asyncio.run_coroutine_threadsafe(ctx.report_progress(progress, runs_planned, message), loop)
 
-    searching = search_requested(
-        options["pair_triangles"], options["restarts"], options["anneal_iterations"]
-    )
+    searching = search_requested(options["pair"], options["restarts"], options["anneal_iterations"])
     return await asyncio.to_thread(
         run_nest,
         job,
@@ -137,6 +136,7 @@ async def design_nest(
     sheet_height: float,
     parts: list[dict],
     rotation_step_degrees: float = 15.0,
+    pair: bool = False,
     pair_triangles: bool = False,
     restarts: int = 0,
     anneal_iterations: int = 0,
@@ -154,8 +154,11 @@ async def design_nest(
     requested it.
 
     By default this is one greedy bottom-left-fill pass. To search for a
-    tighter layout: pair_triangles=True nests triangles as parallelograms
-    and strips (often far tighter for triangle panels, and fast);
+    tighter layout: pair=True nests parts two at a time, the second turned
+    180 degrees (triangles as parallelograms and strips, often far tighter
+    for triangle panels, and fast; other shapes where a pair packs more
+    densely, such as trapezoids and L shapes; pair_triangles=True is an
+    older name for the same thing);
     restarts=N tries N more strategies and keeps the best (each costs
     about one plain run; the first is plain pyFit, so the result is never
     worse); anneal_iterations=N then refines it with N cheap
@@ -177,7 +180,7 @@ async def design_nest(
         rotation_step_degrees,
         ctx,
         _options(
-            pair_triangles,
+            pair or pair_triangles,
             restarts,
             anneal_iterations,
             seed,
@@ -201,6 +204,7 @@ async def preview_nest(
     sheet_height: float,
     parts: list[dict],
     rotation_step_degrees: float = 15.0,
+    pair: bool = False,
     pair_triangles: bool = False,
     restarts: int = 0,
     anneal_iterations: int = 0,
@@ -216,14 +220,14 @@ async def preview_nest(
     before committing to any file export. Reports MCP progress (a
     placement heartbeat) on a large job if the caller requested it.
     Takes the same optional search and clearance parameters as
-    design_nest (pair_triangles, restarts, anneal_iterations, seed,
+    design_nest (pair, restarts, anneal_iterations, seed,
     time_limit_seconds, spacing, sheet_margin)."""
     sheet, result = await _run_nest(
         _job(sheet_width, sheet_height, parts),
         rotation_step_degrees,
         ctx,
         _options(
-            pair_triangles,
+            pair or pair_triangles,
             restarts,
             anneal_iterations,
             seed,
@@ -255,6 +259,7 @@ async def get_nest_report(
     sheet_height: float,
     parts: list[dict],
     rotation_step_degrees: float = 15.0,
+    pair: bool = False,
     pair_triangles: bool = False,
     restarts: int = 0,
     anneal_iterations: int = 0,
@@ -270,14 +275,14 @@ async def get_nest_report(
     flag) without writing any files. Reports MCP progress (a placement
     heartbeat) on a large job if the caller requested it. Takes the same
     optional search and clearance parameters as design_nest
-    (pair_triangles, restarts, anneal_iterations, seed,
+    (pair, restarts, anneal_iterations, seed,
     time_limit_seconds, spacing, sheet_margin)."""
     _sheet, result = await _run_nest(
         _job(sheet_width, sheet_height, parts),
         rotation_step_degrees,
         ctx,
         _options(
-            pair_triangles,
+            pair or pair_triangles,
             restarts,
             anneal_iterations,
             seed,
@@ -297,6 +302,7 @@ async def export_nest(
     parts: list[dict],
     rotation_step_degrees: float = 15.0,
     preview: bool = False,
+    pair: bool = False,
     pair_triangles: bool = False,
     restarts: int = 0,
     anneal_iterations: int = 0,
@@ -313,14 +319,14 @@ async def export_nest(
     alongside the full placement report. Reports MCP progress (a
     placement heartbeat) on a large job if the caller requested it.
     Takes the same optional search and clearance parameters as
-    design_nest (pair_triangles, restarts, anneal_iterations, seed,
+    design_nest (pair, restarts, anneal_iterations, seed,
     time_limit_seconds, spacing, sheet_margin)."""
     sheet, result = await _run_nest(
         _job(sheet_width, sheet_height, parts),
         rotation_step_degrees,
         ctx,
         _options(
-            pair_triangles,
+            pair or pair_triangles,
             restarts,
             anneal_iterations,
             seed,

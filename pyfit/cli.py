@@ -177,13 +177,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "plain pyFit, so the result is never worse than the default.",
     )
     search.add_argument(
+        "--pair",
         "--pair-triangles",
+        dest="pair",
         action="store_true",
-        help="Nest triangle parts two at a time, as parallelograms (or strips "
-        "of several), each split back into its triangles in the output. "
-        "Strips of triangles pack far more tightly than triangles placed one "
-        "by one. Mirror images are never introduced, so this is safe with "
-        "allow_mirror false.",
+        help="Nest parts two at a time, the second copy turned 180 degrees "
+        "against the first, each pair split back into its parts in the "
+        "output. Triangles pair into parallelograms, and pairs that are "
+        "parallelograms (two triangles, two trapezoids, two of some L "
+        "shapes) also join into strips, which pack far more tightly than "
+        "parts placed one by one. Other shapes pair only where the pair "
+        "packs more densely than the shape alone. Mirror images are never "
+        "introduced, so this is safe with allow_mirror false. "
+        "(--pair-triangles is an older name for this option.)",
     )
     search.add_argument(
         "--restarts",
@@ -262,7 +268,7 @@ def main(argv: list[str] | None = None) -> None:
     with open(args.job) as f:
         job = json.load(f)
 
-    searching = search_requested(args.pair_triangles, args.restarts, args.anneal)
+    searching = search_requested(args.pair, args.restarts, args.anneal)
     on_progress = None if args.quiet or searching else _make_progress_printer()
     on_search_progress = None if args.quiet or not searching else _make_search_progress_printer()
 
@@ -271,7 +277,7 @@ def main(argv: list[str] | None = None) -> None:
             job,
             rotation_step_degrees=args.rotation_step,
             on_progress=on_progress,
-            pair_triangles=args.pair_triangles,
+            pair=args.pair,
             restarts=args.restarts,
             anneal_iterations=args.anneal,
             seed=args.seed,

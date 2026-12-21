@@ -333,3 +333,28 @@ def test_negative_spacing_is_refused(tmp_path):
     result = run_cli(["-j", str(job), "-o", str(tmp_path / "nest"), "--spacing", "-1"])
     assert result.returncode != 0
     assert "--spacing must be zero or more" in result.stderr
+
+
+def test_pair_flag_pairs_other_shapes(tmp_path):
+    job = tmp_path / "job.json"
+    job.write_text(
+        json.dumps(
+            {
+                "sheet": {"width": 6, "height": 4},
+                "parts": [
+                    {
+                        "name": "L",
+                        "polygon": [[0, 0], [2, 0], [2, 1], [1, 1], [1, 2], [0, 2]],
+                        "quantity": 8,
+                    }
+                ],
+            }
+        )
+    )
+
+    result = run_cli(["-j", str(job), "-o", str(tmp_path / "nest"), "--pair", "-q"])
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["sheets_used"] == 1
+    assert {p["part_name"] for p in report["placements"]} == {"L"}

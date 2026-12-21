@@ -22,6 +22,15 @@ by date instead.
   pyFit spreads over two, is now found in about a second; a whole
   frequency-2 dome's panels drop from 5 sheets to 4.
 - Placement priorities `bottom` and `envelope` for the search.
+- Pairing for shapes other than triangles (`pairing.pair_shape`): a copy
+  turned 180 degrees is set against the original wherever their pair packs
+  most densely, preferring parallelograms, which also make strips (two
+  trapezoids, two L shapes with equal arms). Shapes that gain nothing,
+  such as squares, stay unpaired. The option is now `--pair` (`pair` on
+  `api.run_nest` and the MCP tools); `--pair-triangles` and
+  `pair_triangles` remain as older names. Eight equal-armed L shapes on a
+  6x4 sheet now take one sheet instead of two; triangle-only jobs are
+  unchanged.
 - Clearance for the cutter's kerf (`pyfit/clearance.py`): `--spacing GAP`
   keeps at least that gap between parts, and `--sheet-margin GAP` at least
   that gap from the sheet's edges (`spacing` and `sheet_margin` on

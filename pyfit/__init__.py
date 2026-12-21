@@ -22,7 +22,7 @@
 
 Arranges a set of 2D shapes onto rectangular sheet stock with minimal
 wasted material, via a no-fit-polygon bottom-left-fill heuristic, with an
-optional search on top (triangle pairing, multi-start, simulated
+optional search on top (pairing, multi-start, simulated
 annealing; see `pyfit.search`). See `pyfit.api.run_nest` for the main
 programmatic entry point, or the `pyfit` console script for command-line
 use.
