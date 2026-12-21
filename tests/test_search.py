@@ -228,3 +228,18 @@ def test_bad_search_options_are_refused():
         search(parts, sheet, restarts=-1)
     with pytest.raises(ValueError, match="time_limit"):
         search(parts, sheet, restarts=1, time_limit_seconds=0)
+
+
+def test_pairing_other_shapes_puts_eight_l_shapes_on_one_sheet():
+    # two L shapes with equal arms make a 3x2 rectangle, and four of those
+    # fill a 6x4 sheet; plain pyFit needs a second sheet
+    sheet = Sheet(6.0, 4.0)
+    parts = [Part("L", [(0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2)], 8, allow_mirror=False)]
+
+    result = search(parts, sheet, pair=True)
+
+    assert result.sheets_used == 1
+    assert result.utilization_by_sheet[0] == pytest.approx(1.0)
+    assert result.search["strategy"]["pair_other_shapes"] is True
+    _assert_valid(result, sheet, 8)
+    assert not any(p.mirrored for p in result.placements)

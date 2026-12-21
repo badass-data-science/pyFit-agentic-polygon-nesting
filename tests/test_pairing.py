@@ -10,7 +10,9 @@ from pyfit.pairing import (
     PAIR_EDGE_RULES,
     STRIP_RULES,
     longest_strip,
+    pair_parts,
     pair_polygon,
+    pair_shape,
     pair_triangles,
     unpair_placements,
 )
@@ -175,3 +177,120 @@ def test_unpaired_triangles_exactly_cover_their_placed_compound(rotation, mirror
 def test_other_placements_pass_through_unpairing_unchanged():
     placement = Placement("sq", 0, (0.0, 0.0), 0.0, False, [(0, 0), (1, 0), (1, 1), (0, 1)])
     assert unpair_placements([placement], {}) == [placement]
+
+
+# Shapes other than triangles (see pairing.pair_shape).
+SYMMETRIC_L = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)]
+UNEVEN_L = [(0.0, 0.0), (1.2, 0.0), (1.2, 0.4), (0.4, 0.4), (0.4, 1.0), (0.0, 1.0)]
+TRAPEZOID = [(0.0, 0.0), (3.0, 0.0), (2.0, 1.0), (1.0, 1.0)]
+RIGHT_TRAPEZOID = [(0.0, 0.0), (3.0, 0.0), (2.0, 1.0), (0.0, 1.0)]
+T_SHAPE = [(0, 0), (3, 0), (3, 1), (2, 1), (2, 3), (1, 3), (1, 1), (0, 1)]
+SQUARE = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+HEXAGON = [(math.cos(math.pi * k / 3), math.sin(math.pi * k / 3)) for k in range(6)]
+
+
+def _members_cover(outline, compound):
+    """The members of `compound`, placed in its frame, exactly fill
+    `outline` without overlapping."""
+    shapes = [
+        Polygon(transform_polygon(compound.part.polygon, rotation, False, *offset))
+        for rotation, offset in compound.members
+    ]
+    assert unary_union(shapes).symmetric_difference(Polygon(outline)).area < 1e-9
+    for a, b in combinations(shapes, 2):
+        assert a.intersection(b).area < 1e-9
+
+
+@pytest.mark.parametrize(
+    ("shape", "width", "height", "side"),
+    [
+        # two L shapes with equal arms make a 3x2 rectangle
+        (SYMMETRIC_L, 3.0, 2.0, 3.0),
+        # two isosceles trapezoids, joined along a slanted side, make a
+        # parallelogram 4 long on the x axis (5 wide, counting its lean)
+        (TRAPEZOID, 5.0, 1.0, 4.0),
+        # two right-angled trapezoids make a 5x1 rectangle
+        (RIGHT_TRAPEZOID, 5.0, 1.0, 5.0),
+    ],
+)
+def test_shapes_that_pair_into_parallelograms_can_make_strips(shape, width, height, side):
+    outline, compound, side_length = pair_shape(shape)
+
+    assert len(outline) == 4
+    minx, miny, maxx, maxy = Polygon(outline).bounds
+    assert (maxx - minx, maxy - miny) == (pytest.approx(width), pytest.approx(height))
+    assert side_length == pytest.approx(side)
+    _members_cover(outline, compound)
+    # the second copy is turned, never mirrored
+    assert {round((r - compound.members[0][0]) % 360.0, 9) for r, _ in compound.members} == {
+        0.0,
+        180.0,
+    }
+
+
+@pytest.mark.parametrize("shape", [UNEVEN_L, T_SHAPE])
+def test_a_pair_that_isnt_a_parallelogram_keeps_its_own_outline(shape):
+    outline, compound, side_length = pair_shape(shape)
+
+    assert side_length is None
+    assert _area(outline) == pytest.approx(2 * _area(shape))
+    _members_cover(outline, compound)
+    # pairing keeps that outline (not its convex hull) and makes no strips
+    packing_parts, _ = pair_parts(
+        [Part("s", shape, 6)], "shortest", "longest", Sheet(10.0, 10.0), shapes=True
+    )
+    assert [(p.name, p.quantity) for p in packing_parts] == [("s*2", 3)]
+    assert _area(packing_parts[0].polygon) == pytest.approx(2 * _area(shape))
+
+
+@pytest.mark.parametrize("shape", [SQUARE, HEXAGON])
+def test_shapes_that_gain_nothing_from_pairing_stay_unpaired(shape):
+    assert pair_shape(shape) is None
+    packing_parts, compounds = pair_parts(
+        [Part("s", shape, 4)], "shortest", "longest", Sheet(10.0, 10.0), shapes=True
+    )
+    assert compounds == {} and packing_parts[0].quantity == 4
+
+
+def test_other_shapes_are_paired_only_when_asked():
+    parts = [Part("L", SYMMETRIC_L, 4), Part("e", EQUILATERAL, 4)]
+    sheet = Sheet(10.0, 10.0)
+
+    triangles_only, _ = pair_parts(parts, "shortest", "pairs", sheet)
+    both, _ = pair_parts(parts, "shortest", "pairs", sheet, shapes=True)
+
+    assert sorted(p.name for p in triangles_only) == ["L", "e*2"]
+    assert sorted(p.name for p in both) == ["L*2", "e*2"]
+
+
+def test_strips_of_paired_shapes_hold_the_expected_parts():
+    # 3x2 rectangles of two L shapes, on a 9x2 sheet: three to a strip
+    packing_parts, compounds = pair_parts(
+        [Part("L", SYMMETRIC_L, 7)], "shortest", "longest", Sheet(9.0, 2.0), shapes=True
+    )
+    assert sorted((p.name, p.quantity) for p in packing_parts) == [("L", 1), ("L*6", 1)]
+    strip = next(p for p in packing_parts if p.name == "L*6")
+    _members_cover(strip.polygon, compounds["L*6"])
+
+
+@pytest.mark.parametrize("rotation", [0.0, 37.5, 215.0])
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_unpaired_shapes_exactly_cover_their_placed_compound(rotation, mirrored):
+    part = Part("T", T_SHAPE, 2)
+    packing_parts, compounds = pair_parts([part], "shortest", "pairs", Sheet(10, 10), shapes=True)
+    compound_part = packing_parts[0]
+    position = (2.5, 1.5)
+    placed = Placement(
+        part_name=compound_part.name,
+        sheet_index=0,
+        position=position,
+        rotation_degrees=rotation,
+        mirrored=mirrored,
+        polygon=transform_polygon(compound_part.polygon, rotation, mirrored, *position),
+    )
+
+    shapes = [Polygon(t.polygon) for t in unpair_placements([placed], compounds)]
+
+    assert len(shapes) == 2
+    assert unary_union(shapes).symmetric_difference(Polygon(placed.polygon)).area < 1e-9
+    assert shapes[0].intersection(shapes[1]).area < 1e-9

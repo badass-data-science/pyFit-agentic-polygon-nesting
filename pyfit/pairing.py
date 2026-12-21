@@ -37,6 +37,15 @@
 # Every triangle in a pair or strip is a rotated copy of the first, never a
 # mirrored one, so pairing is safe for parts with allow_mirror=False.
 #
+# Other shapes pair the same way, a copy turned 180 degrees set against the
+# original (see `pair_shape`), but where the copy goes is a search: it tries
+# every edge-to-edge match and every position where the two touch, and keeps
+# the pair whose outline fits the smallest rectangle. Two L shapes make a
+# rectangle; two right-angled trapezoids make a rectangle, and two isosceles
+# trapezoids a parallelogram. A shape is only paired when the pair packs
+# more densely than the shape alone (two squares gain nothing), and only a
+# pair that is itself a parallelogram goes on to make strips.
+#
 from __future__ import annotations
 
 import math
@@ -44,6 +53,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from shapely.geometry import MultiPoint, Polygon
+from shapely.ops import unary_union
 
 from .geometry import (
     Part,
@@ -55,6 +65,7 @@ from .geometry import (
     rotate_polygon,
     transform_polygon,
 )
+from .nfp import PRECISE_SCALE, no_fit_polygon
 
 # Which triangle edge two copies share, i.e. which edge becomes the
 # parallelogram's diagonal. Different rules suit different triangles: a right
@@ -124,7 +135,7 @@ def pair_polygon(triangle: list[Point], rule: str) -> tuple[list[Point], Compoun
     """The parallelogram two copies of `triangle` make when they share the
     edge `rule` picks, as (parallelogram, members, side_length): the
     parallelogram's outline, its two triangles as `Compound.members`
-    (with a placeholder part; see `pair_triangles`), and the length of the
+    (with a placeholder part; see `pair_parts`), and the length of the
     parallelogram's side that lies along the x axis.
 
     The parallelogram is turned so that one of its sides lies along the
@@ -162,6 +173,147 @@ def pair_polygon(triangle: list[Point], rule: str) -> tuple[list[Point], Compoun
         Compound(placeholder, members),
         side_length,
     )
+
+
+# A pair of another shape counts only if its density (area over the area of
+# the smallest rectangle around it, at any angle) beats the shape's own by
+# more than this factor, so that two squares, say, stay unpaired.
+PAIR_DENSITY_GAIN = 1.0 + 1e-6
+
+# Two copies overlap if their intersection exceeds this fraction of a copy's
+# area (a sliver of rounding where they touch is allowed).
+PAIR_OVERLAP_FRACTION = 1e-9
+
+
+def _drop_collinear(points: list[Point]) -> list[Point]:
+    """`points` without vertices lying on the line through their neighbors."""
+    kept: list[Point] = []
+    n = len(points)
+    for i in range(n):
+        (ax, ay), (bx, by), (cx, cy) = points[i - 1], points[i], points[(i + 1) % n]
+        cross = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+        scale = math.hypot(bx - ax, by - ay) * math.hypot(cx - bx, cy - by)
+        if abs(cross) > 1e-9 * max(scale, 1e-300):
+            kept.append((bx, by))
+    return kept
+
+
+def _min_rectangle(shape: Polygon) -> tuple[float, float]:
+    """(area, angle in degrees of one of its sides) of the smallest
+    rectangle around `shape`, at any angle."""
+    rectangle = cast(Polygon, shape.minimum_rotated_rectangle)
+    (x0, y0), (x1, y1) = list(rectangle.exterior.coords)[:2]
+    return float(rectangle.area), math.degrees(math.atan2(y1 - y0, x1 - x0))
+
+
+def _x_side(outline: list[Point]) -> float | None:
+    """The length of the side of the parallelogram `outline` that runs
+    along the positive x axis from its first vertex, or None if no side
+    does."""
+    a, b = outline[0], outline[1]
+    if b[0] > a[0] and abs(b[1] - a[1]) <= 1e-9 * (b[0] - a[0]):
+        return math.dist(a, b)
+    return None
+
+
+def _is_parallelogram(outline: list[Point]) -> bool:
+    """Whether `outline` has four vertices and its opposite sides are
+    parallel."""
+    if len(outline) != 4:
+        return False
+    a, b, c, d = outline
+    for (ux, uy), (vx, vy) in (
+        ((b[0] - a[0], b[1] - a[1]), (c[0] - d[0], c[1] - d[1])),
+        ((c[0] - b[0], c[1] - b[1]), (d[0] - a[0], d[1] - a[1])),
+    ):
+        if abs(ux * vy - uy * vx) > 1e-9 * math.hypot(ux, uy) * math.hypot(vx, vy):
+            return False
+    return True
+
+
+def _frame_rotation(outline: list[Point], parallelogram: bool, rect_angle: float) -> float:
+    """The rotation that lays a pair square to the axes: for a
+    parallelogram, the one putting a side along the x axis (the side giving
+    the smaller bounding box, the longer side if they tie), so strips can
+    run along it; otherwise the one squaring up its smallest rectangle."""
+    if not parallelogram:
+        return (-rect_angle) % 360.0
+    best: tuple[float, float, float] | None = None  # (bbox area, -side length, rotation)
+    for i in range(2):
+        (x0, y0), (x1, y1) = outline[i], outline[i + 1]
+        rotation = (-math.degrees(math.atan2(y1 - y0, x1 - x0))) % 360.0
+        key = (
+            round(_bounding_box_area(rotate_polygon(outline, rotation)), 12),
+            -math.dist((x0, y0), (x1, y1)),
+        )
+        if best is None or key < best[:2]:
+            best = (key[0], key[1], rotation)
+    assert best is not None
+    return best[2]
+
+
+def pair_shape(polygon: list[Point]) -> tuple[list[Point], Compound, float | None] | None:
+    """The best pair of `polygon` and a copy of it turned 180 degrees, as
+    (outline, members, side_length), or None if no pair packs more densely
+    than the shape alone. `members` is a `Compound` with a placeholder part
+    (see `pair_parts`); `side_length` is the length of the outline's side
+    along the x axis if the outline is a parallelogram, so it can make
+    strips (see `strip_polygon`), or None if it can't.
+
+    Where the copy goes: turning a shape 180 degrees about the midpoint of
+    one of its edges lands that edge exactly on itself, reversed, so the two
+    copies share it whole (the triangle pairing above is the special case of
+    a three-sided shape). Those positions are tried for every edge, along
+    with every vertex of the two copies' no-fit polygon (every position
+    where they touch at a corner). A position counts if the copies don't
+    overlap, join along an edge into one outline without holes, and pack
+    more densely than the shape alone: area over the area of the smallest
+    rectangle around the outline, at any angle. Among those, a
+    parallelogram wins (parallelograms side by side make gap-free strips),
+    then the smallest rectangle."""
+    original = Polygon(polygon)
+    area = float(original.area)
+    alone, _ = _min_rectangle(original)
+    turned = [(-x, -y) for x, y in polygon]
+    n = len(polygon)
+    candidates = [
+        (polygon[i][0] + polygon[(i + 1) % n][0], polygon[i][1] + polygon[(i + 1) % n][1])
+        for i in range(n)
+    ]
+    for ring in no_fit_polygon(polygon, turned, PRECISE_SCALE):
+        candidates.extend(ring)
+
+    best: tuple[tuple, Point, list[Point], bool, float] | None = None
+    for tx, ty in candidates:
+        copy = Polygon([(x + tx, y + ty) for x, y in turned])
+        if original.intersection(copy).area > PAIR_OVERLAP_FRACTION * area:
+            continue
+        union = unary_union([original, copy])
+        if not isinstance(union, Polygon) or union.interiors:
+            continue
+        rect, rect_angle = _min_rectangle(union)
+        if 2 * area / rect <= PAIR_DENSITY_GAIN * area / alone:
+            continue
+        outline = _drop_collinear([(float(x), float(y)) for x, y in union.exterior.coords[:-1]])
+        parallelogram = _is_parallelogram(outline)
+        key = (not parallelogram, round(rect, 12), round(float(union.convex_hull.area), 12))
+        if best is None or key < best[0]:
+            best = (key, (tx, ty), outline, parallelogram, rect_angle)
+    if best is None:
+        return None
+
+    _, (tx, ty), outline, parallelogram, rect_angle = best
+    frame_rotation = _frame_rotation(outline, parallelogram, rect_angle)
+    outline = orient_ccw(rotate_polygon(outline, frame_rotation))
+    # put the outline's lowest (then leftmost) vertex first, as `_x_side`
+    # expects
+    start = min(range(len(outline)), key=lambda i: (round(outline[i][1], 9), outline[i][0]))
+    outline = outline[start:] + outline[:start]
+    second_offset = rotate_polygon([(tx, ty)], frame_rotation)[0]
+    members = [(frame_rotation, (0.0, 0.0)), ((frame_rotation + 180.0) % 360.0, second_offset)]
+    placeholder = Part(name="", polygon=polygon, quantity=0)
+    side = _x_side(outline) if parallelogram else None
+    return outline, Compound(placeholder, members), side
 
 
 def strip_polygon(
@@ -211,20 +363,23 @@ def _pairs_per_strip(
     raise ValueError(f"Unknown strip rule {strip!r}; expected one of {STRIP_RULES}.")
 
 
-def pair_triangles(
-    parts: list[Part], rule: str, strip: str, sheet: Sheet
+def pair_parts(
+    parts: list[Part], rule: str, strip: str, sheet: Sheet, shapes: bool = False
 ) -> tuple[list[Part], dict[str, Compound]]:
     """`parts` with each triangle part's copies paired up across the edge
     `rule` picks (see `PAIR_EDGE_RULES`), and the pairs joined into strips
     as `strip` decides for `sheet` (see `STRIP_RULES`), as (packing_parts,
-    compounds).
+    compounds). With `shapes`, other parts are paired too, where pairing
+    helps (see `pair_shape`; `rule` doesn't apply to them, and only pairs
+    that are parallelograms make strips longer than one pair).
 
     A triangle part with quantity q makes q // 2 pairs. With k pairs per
     strip, those become (q // 2) // k strips of 2k triangles, named
     "<name>*<2k>", plus one shorter strip of the pairs left over (a lone
     pair is named "<name>*2"), plus, when q is odd, one copy of the triangle
-    itself. Parts that aren't triangles, and triangles needed only once,
-    pass through unchanged. `compounds` maps each compound part's name to
+    itself. Parts needed only once, parts that aren't triangles (unless
+    `shapes`), and shapes that don't gain from pairing pass through
+    unchanged. `compounds` maps each compound part's name to
     the `Compound` that `unpair_placements` needs to split it back up."""
     packing_parts: list[Part] = []
     compounds: dict[str, Compound] = {}
@@ -242,16 +397,33 @@ def pair_triangles(
         )
 
     for part in parts:
-        if len(part.polygon) != 3 or part.quantity < 2:
+        if part.quantity < 2 or (len(part.polygon) != 3 and not shapes):
             packing_parts.append(part)
             continue
-        parallelogram, pair, side_length = pair_polygon(part.polygon, rule)
+        side: float | None
+        if len(part.polygon) == 3:
+            parallelogram, pair, side = pair_polygon(part.polygon, rule)
+        else:
+            paired = _pair_shape_cached(part.polygon)
+            if paired is None:
+                packing_parts.append(part)
+                continue
+            parallelogram, pair, side = paired
         pair_count = part.quantity // 2
-        pairs_per_strip = _pairs_per_strip(strip, parallelogram, side_length, pair_count, sheet)
+        if side is None:
+            pairs_per_strip = 1
+            side_length = 0.0
+        else:
+            side_length = side
+            pairs_per_strip = _pairs_per_strip(strip, parallelogram, side_length, pair_count, sheet)
         full_strips, leftover_pairs = divmod(pair_count, pairs_per_strip)
         for size, quantity in ((pairs_per_strip, full_strips), (leftover_pairs, 1)):
             if size and quantity:
-                outline, members = strip_polygon(parallelogram, pair, side_length, size)
+                if side is None:
+                    # a pair that isn't a parallelogram keeps its own outline
+                    outline, members = parallelogram, list(pair.members)
+                else:
+                    outline, members = strip_polygon(parallelogram, pair, side_length, size)
                 add(part, outline, members, quantity)
         if part.quantity % 2:
             packing_parts.append(
@@ -263,6 +435,26 @@ def pair_triangles(
                 )
             )
     return packing_parts, compounds
+
+
+# The original name, kept for callers that pair triangles only.
+def pair_triangles(
+    parts: list[Part], rule: str, strip: str, sheet: Sheet
+) -> tuple[list[Part], dict[str, Compound]]:
+    """`pair_parts` with triangles only."""
+    return pair_parts(parts, rule, strip, sheet)
+
+
+_PAIR_SHAPE_CACHE: dict[tuple, tuple[list[Point], Compound, float | None] | None] = {}
+
+
+def _pair_shape_cached(polygon: list[Point]) -> tuple[list[Point], Compound, float | None] | None:
+    """`pair_shape`, remembered per outline: a search pairs the same parts
+    once per strategy, and finding a shape's best pair is the slow part."""
+    key = tuple((float(x), float(y)) for x, y in polygon)
+    if key not in _PAIR_SHAPE_CACHE:
+        _PAIR_SHAPE_CACHE[key] = pair_shape(list(key))
+    return _PAIR_SHAPE_CACHE[key]
 
 
 def unpair_placements(

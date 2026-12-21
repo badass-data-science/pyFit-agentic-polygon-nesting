@@ -87,9 +87,11 @@ Reach for `pyfit` whenever the user wants to:
    a `score` where lower is better: sheets used, plus a fraction for how
    full and how compact the last sheet is):
 
-   - `--pair-triangles`: nest triangle parts as parallelograms and strips
-     of pairs. Try this first for triangle panels (e.g. pyLair's): it is
-     quick and often saves whole sheets. Never mirrors parts.
+   - `--pair` (older name `--pair-triangles`): nest parts two at a time,
+     the second turned 180 degrees: triangles as parallelograms and strips
+     of pairs, and other shapes (trapezoids, L shapes) where a pair packs
+     more densely. Try this first for triangle panels (e.g. pyLair's): it
+     is quick and often saves whole sheets. Never mirrors parts.
    - `--restarts N`: N more runs with different strategies, keeping the
      best; the first run is plain pyfit, so the result is never worse.
      Each costs about one plain run, so keep N small on a big job.
@@ -110,6 +112,6 @@ preferred, `pyfit` also ships an MCP server (`pyfit-mcp`, requires the `mcp`
 extra: `pip install "pyfit-agentic-polygon-nesting[mcp]"`) exposing
 `design_nest`, `preview_nest`, `get_nest_report`, and `export_nest` tools
 over the same job-spec schema described above (with the search options as
-`pair_triangles`, `restarts`, `anneal_iterations`, `seed`, and
+`pair`, `restarts`, `anneal_iterations`, `seed`, and
 `time_limit_seconds`, and the clearances as `spacing` and `sheet_margin`). See this project's README
 for how to point an MCP-capable client at it.

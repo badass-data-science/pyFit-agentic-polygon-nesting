@@ -24,16 +24,17 @@
 # its own makes one greedy pass: each part takes the best position for itself
 # alone and never revisits it. Three tools, each optional:
 #
-# 1. Triangle pairing (pairing.py): nest parallelograms made of two triangles,
-#    or strips of several such pairs, instead of the triangles themselves.
+# 1. Pairing (pairing.py): nest pairs of parts, the second copy turned 180
+#    degrees (parallelograms made of two triangles, and pairs of other shapes
+#    where a pair packs more densely), or strips of several such pairs,
+#    instead of the parts themselves.
 # 2. Multi-start: run the packer several times with different strategies
 #    (pairing and strip rules, placement priority, part order, the first
 #    part's starting orientation) and keep the best layout.
 #
-# Every run but the first (which reproduces plain pyFit exactly) uses the
-# packer's precise contact (see packer.py), so parts can sit flush against
-# each other even when their coordinates are irrational, as triangles'
-# usually are.
+# Every run uses the packer's precise contact (see packer.py), as plain
+# pyFit does, so parts can sit flush against each other even when their
+# coordinates are irrational, as triangles' usually are.
 # 3. Simulated annealing: starting from the best multi-start layout, make
 #    small random changes to the part order and each part's orientation,
 #    re-pack, and keep changes that help -- and, early on, some that don't,
@@ -67,7 +68,7 @@ from .pairing import (
     PAIR_EDGE_RULES,
     STRIP_RULES,
     Compound,
-    pair_triangles,
+    pair_parts,
     unpair_placements,
 )
 from .sheet import inner_fit_bounds, sheet_utilization
@@ -101,8 +102,9 @@ class Strategy:
     `packer.PRIORITIES`), which part order (see `ORDERS`, or "shuffle-<n>"
     for the n-th seeded shuffle), the starting orientation forced on the
     first part placed (None to let it choose freely, like every other
-    part), and whether to use the packer's precise contact (see
-    `packer.CONTACT_DEPTH_TOLERANCE`)."""
+    part), whether to use the packer's precise contact (see
+    `packer.CONTACT_DEPTH_TOLERANCE`), and whether shapes other than
+    triangles are paired too (see `pairing.pair_shape`)."""
 
     pair_rule: str | None
     strip: str | None
@@ -110,11 +112,13 @@ class Strategy:
     order: str
     start_orientation: Orientation | None = None
     precise_contact: bool = True
+    pair_shapes: bool = False
 
     def describe(self) -> dict:
         """This strategy as a JSON-friendly dict, for the search report."""
         return {
             "pair_triangles": self.pair_rule,
+            "pair_other_shapes": self.pair_shapes,
             "strips": self.strip,
             "priority": self.priority,
             "order": self.order,
@@ -143,8 +147,14 @@ BASELINE = Strategy(None, None, "left", "area")
 # (a whole dome's worth of panels packs onto fewer sheets "mixed"; a sheet's
 # worth, largest first). Paired runs are quick, because a strip counts as
 # one part.
+#
+# Each of those runs twice, pairing triangles only and then other shapes
+# too (see `pairing.pair_shape`), so pairing other shapes can never make the
+# quick search worse; on a job with no other shape worth pairing, the second
+# set packs exactly like the first and is dropped (see `_unique`).
 DEFAULT_PAIRED = tuple(
-    Strategy(rule, DEFAULT_STRIP_RULE, "envelope", order)
+    Strategy(rule, DEFAULT_STRIP_RULE, "envelope", order, pair_shapes=shapes)
+    for shapes in (False, True)
     for order in ORDERS[:2]
     for rule in PAIR_EDGE_RULES
 )
@@ -269,7 +279,7 @@ def _packing_parts(
     triangles, if it pairs), and the compounds that map them back."""
     if strategy.pair_rule is None or strategy.strip is None:
         return parts, {}
-    return pair_triangles(parts, strategy.pair_rule, strategy.strip, sheet)
+    return pair_parts(parts, strategy.pair_rule, strategy.strip, sheet, strategy.pair_shapes)
 
 
 def _signature(strategy: Strategy, parts: list[Part], sheet: Sheet) -> tuple:
@@ -318,17 +328,21 @@ def strategies(
     for rule, strip in combos:
         for order in ORDERS[:2]:
             for priority in priorities:
-                result.append(Strategy(rule, strip, priority, order))
+                result.append(Strategy(rule, strip, priority, order, pair_shapes=pair))
     for order in ORDERS[2:]:
         for rule, strip in combos:
             for priority in priorities[:3]:
-                result.append(Strategy(rule, strip, priority, order))
+                result.append(Strategy(rule, strip, priority, order, pair_shapes=pair))
     for rule, strip in combos:
-        packing_parts, _ = _packing_parts(Strategy(rule, strip, "left", "area"), parts, sheet)
+        packing_parts, _ = _packing_parts(
+            Strategy(rule, strip, "left", "area", pair_shapes=pair), parts, sheet
+        )
         first = _ordered_instances(packing_parts, "area", seed)[0]
         for orientation in _start_orientations(first, sheet, rotation_step)[:4]:
             for priority in priorities[:3]:
-                result.append(Strategy(rule, strip, priority, "area", orientation))
+                result.append(
+                    Strategy(rule, strip, priority, "area", orientation, pair_shapes=pair)
+                )
 
     return _unique(result, parts, sheet)
 
@@ -362,6 +376,7 @@ def _shuffle_strategy(index: int, pair: bool) -> Strategy:
         strip,
         priorities[(index // len(combos)) % len(priorities)],
         f"shuffle-{index}",
+        pair_shapes=pair,
     )
 
 
@@ -562,11 +577,12 @@ def search(
     described in this module's header, returning the best layout found
     (by `layout_score`), with its `search` field filled in.
 
-    - `pair`: try triangle pairing and strips (see `pairing.py`). With
-      `restarts` 0, the runs made are `DEFAULT_PAIRED`, two per pairing
-      rule that gives different pairs (so up to six, all quick, and no
-      plain run); with more, pairing and strip rules vary along with
-      everything else.
+    - `pair`: try pairing and strips (see `pairing.py`): triangles, and
+      other shapes where a pair packs more densely. With `restarts` 0,
+      the runs made are `DEFAULT_PAIRED`, two per pairing rule that gives
+      different pairs, with and without other shapes paired (so up to
+      twelve, all quick, and no plain run); with more, pairing and strip
+      rules vary along with everything else.
     - `restarts`: extra multi-start runs beyond the first, which is plain
       pyFit (`BASELINE`), so the result is never worse than plain pyFit.
     - `anneal_iterations`: simulated-annealing steps after the

@@ -198,3 +198,14 @@ def test_tools_take_spacing_and_sheet_margin():
     # with a 0.2 gap, two squares stacked need 2.2 of the sheet's height
     # and three side by side 3.4 of its width: two to a sheet
     assert summary["sheets_used"] == 3
+
+
+def test_tools_take_pair_and_its_older_name():
+    l_shape = [[0, 0], [2, 0], [2, 1], [1, 1], [1, 2], [0, 2]]
+    parts = [{"name": "L", "polygon": l_shape, "quantity": 8}]
+    for option in ("pair", "pair_triangles"):
+        summary = asyncio.run(
+            design_nest(sheet_width=6.0, sheet_height=4.0, parts=parts, **{option: True})
+        )
+        assert summary["sheets_used"] == 1
+        assert summary["search"]["strategy"]["pair_other_shapes"] is True

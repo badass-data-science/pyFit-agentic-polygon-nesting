@@ -87,9 +87,9 @@ A laser beam, router bit, or saw blade removes a strip of material as it cuts, i
 | `--spacing GAP` | At least `GAP` between any two parts' outlines. Use the kerf, plus any extra clearance you want. |
 | `--sheet-margin GAP` | At least `GAP` between any part and the sheet's edges, for rough or out-of-square stock edges, or clamps. |
 
-`pyfit` packs each outline enlarged by half the spacing, with sharp (mitred) corners, so two enlarged outlines that touch leave their true outlines the full spacing apart; corner gaps can come out wider, never narrower. Reports, previews, and DXF files always show the **true** outlines, at the positions to cut, and utilization is measured with the true parts on the real sheet. Both default to 0, which packs exactly as before. They combine with every search option: an enlarged triangle is still a triangle, so `--pair-triangles` still pairs it.
+`pyfit` packs each outline enlarged by half the spacing, with sharp (mitred) corners, so two enlarged outlines that touch leave their true outlines the full spacing apart; corner gaps can come out wider, never narrower. Reports, previews, and DXF files always show the **true** outlines, at the positions to cut, and utilization is measured with the true parts on the real sheet. Both default to 0, which packs exactly as before. They combine with every search option: an enlarged triangle is still a triangle, so `--pair` still pairs it.
 
-Clearance costs material. On 13 isosceles and 8 equilateral frequency-2 dome panels (edges about 0.55 and 0.62), `--pair-triangles` fits all 21 on one 2×2 sheet; with `--spacing 0.01`, it needs two.
+Clearance costs material. On 13 isosceles and 8 equilateral frequency-2 dome panels (edges about 0.55 and 0.62), `--pair` fits all 21 on one 2×2 sheet; with `--spacing 0.01`, it needs two.
 
 ### Using pyLair's panel templates as input
 
@@ -101,8 +101,8 @@ By default `pyfit` makes one greedy pass: each part takes the best position for 
 
 | Option | What it does | Cost |
 |---|---|---|
-| `--pair-triangles` | Nests triangle parts two at a time, as a parallelogram (the second copy turned 180° about a shared edge), or as a strip of several such pairs side by side, then splits each back into its triangles in the output. Tries each choice of shared edge and part order and keeps the best (up to six quick runs). Never mirrors a part, so it's safe with `allow_mirror: false`. | Quick: a strip counts as one part. |
-| `--restarts N` | Packs N more times, varying the pairing and strip rules (if pairing), the placement rule, the part order, and the first part's starting rotation, and keeps the best. The first run is always plain `pyfit`, so the result is never worse than the default; with `--pair-triangles`, the next runs are the quick paired ones, so 6 or more restarts are never worse than `--pair-triangles` alone either. | About one plain run each. |
+| `--pair` | Nests parts two at a time, the second copy turned 180° against the first, then splits each pair back into its parts in the output. Two copies of a triangle, turned about a shared edge, always make a parallelogram. Other shapes pair where the pair packs more densely than the shape alone (by the smallest rectangle around it): two right-angled or isosceles trapezoids, or two L shapes with equal arms, make a parallelogram; a T shape or an uneven L makes a denser, irregular outline; squares and regular polygons stay unpaired. Parallelogram pairs also join into strips of several pairs side by side. Tries each choice of shared triangle edge and part order, with and without other shapes paired, and keeps the best (up to twelve quick runs). Never mirrors a part, so it's safe with `allow_mirror: false`. `--pair-triangles` is an older name for this option. | Quick: a strip counts as one part. |
+| `--restarts N` | Packs N more times, varying the pairing and strip rules (if pairing), the placement rule, the part order, and the first part's starting rotation, and keeps the best. The first run is always plain `pyfit`, so the result is never worse than the default; with `--pair`, the next runs are the quick paired ones, so 12 or more restarts (6 when only triangles pair) are never worse than `--pair` alone either. | About one plain run each. |
 | `--anneal N` | Then refines the best layout with N steps of simulated annealing: swap two parts in the packing order, move one, or turn one, re-pack, and keep the change if it helps (and, early on, sometimes even if it doesn't, to escape a dead end). | Much cheaper per step than a restart: each part's rotation is fixed. |
 | `--seed N` | Seeds the random choices, so the same job and options give the same layout. Default 0. | — |
 | `--time-limit SECONDS` | Stops starting new runs after this long; the best layout so far is used. | — |
@@ -113,10 +113,11 @@ Search runs vary the placement rule among `left` (the default, described in "How
 
 Some measured results, each checked independently with `shapely` for overlaps and containment:
 
-- **8 equilateral + 13 isosceles frequency-2 dome panels on a 2×2 sheet:** plain `pyfit` needs two sheets; `--pair-triangles` fits all 21 on one (78.4% used) in about a second, matching a hand layout.
-- **The whole frequency-2 dome** (60 isosceles + 20 equilateral panels, 2×2 sheets): plain `pyfit`, 5 sheets in 189 s; `--pair-triangles`, 4 sheets in 14 s.
+- **8 equilateral + 13 isosceles frequency-2 dome panels on a 2×2 sheet:** plain `pyfit` needs two sheets; `--pair` fits all 21 on one (78.4% used) in about a second, matching a hand layout.
+- **The whole frequency-2 dome** (60 isosceles + 20 equilateral panels, 2×2 sheets): plain `pyfit`, 5 sheets in 189 s; `--pair`, 4 sheets in 14 s.
 - **Ten 3-4-5 right triangles on a 6×8 sheet:** paired into 3×4 rectangles, two sheets, the first 100% used.
-- **5 squares, 9 right triangles, and 4 L-shapes on a 4×3 sheet:** still two sheets, but sheet 1 goes from 80.3% used (plain) to 86.7% (`--pair-triangles`, alone or with `--restarts 8`) to 92.7% (`--pair-triangles --restarts 8 --anneal 200`, default seed), leaving the second sheet emptier.
+- **8 L shapes with equal arms (2×2, arms 1 wide) on a 6×4 sheet:** plain `pyfit`, two sheets; `--pair`, one, 100% used (each pair is a 3×2 rectangle).
+- **5 squares, 9 right triangles, and 4 L-shapes on a 4×3 sheet:** still two sheets, but sheet 1 goes from 80.3% used (plain) to 86.7% (`--pair`, alone or with `--restarts 8`) to 92.7% (`--pair --restarts 8 --anneal 200`, default seed), leaving the second sheet emptier.
 
 ## MCP interface
 
@@ -126,7 +127,7 @@ For agentic use (an LLM assistant interactively nesting parts), install the `mcp
 pip install "pyfit-agentic-polygon-nesting[mcp]"
 ```
 
-This provides a `pyfit-mcp` console command: an [MCP](https://modelcontextprotocol.io) server (stdio transport) exposing four tools, all sharing one parameter schema (`sheet_width`, `sheet_height`, `parts` — a list of job-spec part dicts, see above — and `rotation_step_degrees`, plus the optional search's `pair_triangles`, `restarts`, `anneal_iterations`, `seed`, and `time_limit_seconds`, and the clearances `spacing` and `sheet_margin`; see "Searching for a tighter layout" and "Leaving room for the cutter" above):
+This provides a `pyfit-mcp` console command: an [MCP](https://modelcontextprotocol.io) server (stdio transport) exposing four tools, all sharing one parameter schema (`sheet_width`, `sheet_height`, `parts` — a list of job-spec part dicts, see above — and `rotation_step_degrees`, plus the optional search's `pair` (or its older name `pair_triangles`), `restarts`, `anneal_iterations`, `seed`, and `time_limit_seconds`, and the clearances `spacing` and `sheet_margin`; see "Searching for a tighter layout" and "Leaving room for the cutter" above):
 
 | Tool | Purpose |
 |---|---|
@@ -184,8 +185,8 @@ Until 2026-12-20, `pyfit` ranked positions by where each part's *local origin* l
 
 - **Candidate placement points aren't fully exhaustive.** The bottom-left-fill search considers the sheet's own corners, every NFP vertex, every NFP-vs-sheet-boundary crossing, and every NFP-vs-NFP crossing between different already-placed parts — this is what lets, for example, six unit squares tile a 3×2 sheet perfectly rather than needlessly spilling onto a second sheet. It still isn't full NFP-boundary tracing, so it can occasionally miss an even tighter placement. Every candidate is explicitly re-validated for overlap and sheet containment before being accepted, though, so this can only produce a *non-optimal* placement, never an *invalid* one.
 - **Better placement isn't always fewer sheets.** Fair ranking and precise contact use fewer sheets on most jobs tried (100 sheets against 103 across eight jobs, mostly pyLair dome panels), but a greedy pass with no lookahead can still lose a sheet on a given job.
-- **The search costs time in proportion to what you ask for.** A restart costs about as much as a plain run (with `--pair-triangles`, the first, plain run of a multi-start is usually the slowest by far, since pairing makes the rest quicker), so `--restarts` on a large job can take minutes; use `--time-limit` to cap it. Annealing steps are cheap per step but add up.
-- **Pairing handles triangles only.** Other shapes are packed one by one, as before.
+- **The search costs time in proportion to what you ask for.** A restart costs about as much as a plain run (with `--pair`, the first, plain run of a multi-start is usually the slowest by far, since pairing makes the rest quicker), so `--restarts` on a large job can take minutes; use `--time-limit` to cap it. Annealing steps are cheap per step but add up.
+- **Pairs are two copies of one part, the second turned 180°.** Two different parts never pair, a part never pairs with its mirror image, and only pairs that are parallelograms make strips.
 - **One clearance for every part, and no shared cuts.** `--spacing` applies the same gap everywhere; parts that could share a single cut line (common-line cutting) are still written as separate closed outlines.
 - **Rectangular sheets only.** No support (yet) for irregular stock outlines or offcuts with existing cutouts.
 - **Reusing scrap across sheets costs real search time on large, many-sheet jobs.** Every part instance now tries each already-opened sheet in turn, and each try means a full NFP-based candidate search against everything already placed there. A cheap area check skips sheets with too little *aggregate* remaining area to possibly fit (an exact, safe filter — it never wrongly skips a sheet that could actually fit), but a sheet can still have plenty of leftover area in a shape nothing fits, and that case still costs a full search per miss. Measured on a real 40-panel, 3-sheet job of small pyLair triangles: about 3x slower than the previous (no-reuse) behavior at the default rotation step, but back to roughly the same speed at a coarser one. `-R/--rotation-step` is the direct lever for this trade-off (fewer tried orientations means fewer NFP computations per sheet-miss) — widen it for a large job if packing feels slow, at the cost of a somewhat coarser search.
@@ -197,7 +198,7 @@ Until 2026-12-20, `pyfit` ranked positions by where each part's *local origin* l
 | `pyfit/geometry.py` | `Part`/`Sheet`/`Placement`/`NestResult` data model, plus polygon transforms (rotate/mirror/translate about a local origin) and area/bounding-box helpers. |
 | `pyfit/nfp.py` | No-fit-polygon computation via `pyclipper`, with the Minkowski-sum union fix described above. |
 | `pyfit/packer.py` | The bottom-left-fill placement heuristic, including trying every already-opened sheet in order before starting a new one, plus an optional `on_progress` callback (a heartbeat, fired per sheet tried per part instance) for the CLI/MCP progress reporting described above. `pack()` is the default; `_pack_sequence()` is the shared core, taking a part order, per-part orientations, a placement priority, and precise contact. |
-| `pyfit/pairing.py` | Triangle pairing: pairs and strips of triangles as parallelogram "compound" parts, and splitting placed compounds back into triangle placements. |
+| `pyfit/pairing.py` | Pairing: pairs of a part with a copy turned 180° (always a parallelogram for a triangle; for other shapes, the densest pair found), strips of parallelogram pairs, as "compound" parts, and splitting placed compounds back into their parts. |
 | `pyfit/search.py` | The optional search: the layout score, multi-start strategies, and simulated annealing, all built on `packer._pack_sequence()`. |
 | `pyfit/clearance.py` | `--spacing` and `--sheet-margin`: enlarging outlines and adjusting the sheet before packing, and restoring the true outlines afterward. |
 | `pyfit/sheet.py` | Sheet-boundary containment (`inner_fit_bounds`, exact for a rectangular sheet via bounding-box math, no NFP needed) and utilization reporting. |

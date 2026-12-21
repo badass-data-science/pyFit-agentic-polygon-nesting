@@ -102,7 +102,7 @@ hand-matching the surrounding style.
 | `pyfit/geometry.py` | `Part`/`Sheet`/`Placement`/`NestResult` data model, plus polygon transforms (rotate/mirror/translate about a local origin) and area/bounding-box helpers. |
 | `pyfit/nfp.py` | No-fit-polygon computation via `pyclipper`, with a Minkowski-sum union fix (see below). |
 | `pyfit/packer.py` | The bottom-left-fill placement heuristic, including trying every already-opened sheet in order before starting a new one, plus an optional `on_progress(placed, total, sheet_index)` callback (see "Progress reporting" below). `pack()` is the default; `_pack_sequence()` is the shared core (part order, per-part orientations, placement priority, precise contact) that `search.py` also uses. `pack`'s docstring states its worst-case complexity explicitly (also summarized in README's "How it works") — update both if you change the candidate search's structure. |
-| `pyfit/pairing.py` | Triangle pairing: pairs and strips of a triangle as parallelogram compound parts (`pair_triangles`), and splitting placed compounds back into triangle placements (`unpair_placements`). |
+| `pyfit/pairing.py` | Pairing: pairs and strips of a triangle as parallelogram compound parts, other shapes paired by `pair_shape` where a pair packs more densely (`pair_parts`; `pair_triangles` is the triangles-only form), and splitting placed compounds back into their parts (`unpair_placements`). |
 | `pyfit/search.py` | The optional search: `layout_score`, multi-start `strategies`, simulated annealing, and `search()` itself. |
 | `pyfit/clearance.py` | Room for the cutter's kerf: `with_clearance` enlarges each outline by half of `spacing` (mitred corners) and adjusts the sheet for `sheet_margin`; `restore` puts the true outlines back at the packed positions and re-measures utilization on the real sheet. Applied in `api.run_nest`, around both `pack` and `search`, so the packing core never sees it; skipped entirely when both are 0, so default output is untouched. |
 | `pyfit/sheet.py` | Sheet-boundary containment (`inner_fit_bounds`, exact bounding-box math, no NFP needed) and utilization reporting. |
@@ -148,16 +148,22 @@ noise can't decide ties; that only works with precise contact, since the
   always dominates.
 - **Run 0 of a multi-start is `BASELINE`** (exactly `pack`), so a search
   with restarts is never worse than plain pyFit. With pairing, the
-  `DEFAULT_PAIRED` runs follow, so 6+ restarts are never worse than the
-  quick paired search either. Keep both properties if you reorder
+  `DEFAULT_PAIRED` runs follow, so as many restarts as the quick paired
+  search makes runs (up to 12; 6 when no shape but triangles pairs) are
+  never worse than it either. Keep both properties if you reorder
   `strategies()`; tests check them.
-- **Pairing** only touches triangles (3 vertices, quantity >= 2). The
-  second triangle is a 180-degree rotation, never a mirror image, so
-  `allow_mirror=False` is respected. `unpair_placements` recomputes each
-  triangle's outline from its reported transform, so transforms and
-  outlines can't disagree; `tests/test_pairing.py` checks that the
-  triangles exactly cover their compound for rotated and mirrored
-  placements.
+- **Pairing** touches parts with quantity >= 2. Triangles pair by edge
+  rule (`pair_polygon`), exactly as before other shapes could pair, so
+  triangle-only jobs are unchanged. Other shapes pair only in strategies
+  with `pair_shapes` (`pair_shape`): the 180-degree copy's position is
+  searched over edge-to-edge matches and NFP vertices, a pair must beat the
+  shape's own density by its smallest enclosing rectangle, parallelograms
+  win (they make strips), and a pair that isn't a parallelogram keeps its
+  own (possibly non-convex) outline, never its hull. `DEFAULT_PAIRED` runs
+  each strategy without and then with `pair_shapes`, so pairing other
+  shapes can't make the quick search worse than triangle-only pairing.
+  The second copy is always a rotation, never a mirror image, so
+  `allow_mirror=False` is respected.
 - **Annealing** re-packs with every part's orientation fixed (one
   orientation each instead of ~48), which is what makes steps cheap.
   Re-packing a run's own order and orientations reproduces its layout
@@ -281,7 +287,7 @@ generally, if this class of gap matters enough to keep fixing per-run.
 
 See README.md's "Known limitations" section (candidate placement points aren't
 fully exhaustive, better placement isn't always fewer sheets, search cost,
-pairing handles triangles only, rectangular sheets only, scrap-reuse search
+pairs are two copies of one part, rectangular sheets only, scrap-reuse search
 cost on large many-sheet jobs) before assuming a gap is an oversight rather than a deliberate
 MVP scope cut.
 
